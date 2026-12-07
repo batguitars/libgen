@@ -1,0 +1,43 @@
+# libgen
+
+Algorithmic "Gen" tracks for hardware sequencers: a track is described by a
+small set of parameters (steps, Euclidean pulses, rotation, division, ...) and
+generates its notes live, instead of playing programmed steps.
+
+Portable C99, no dynamic memory, no floating point. Intended for the MIDIbox
+SEQ V4+ and PER|FORMER forks; see `~/T1_algorithmic_tracks_plan.md` for the
+plan.
+
+## Status
+
+- G0/G1 rhythm engine: 1-64 steps, Euclidean pulses, manual pulses (added and
+  removed), rotate, 12 divisions + free division, sustain, velocity, a single
+  note, versioned storage.
+- Next: pitch menu and scales, voicing/style, note repeater.
+
+## Usage
+
+```c
+gen_track_t track;   /* persistent: save with gen_track_pack() */
+gen_state_t state;   /* playback state */
+gen_event_t ev[8];
+
+gen_track_init(&track);
+track.pulses = 5;
+gen_state_reset(&state);
+
+/* on every tick at GEN_PPQN (96) resolution, starting with tick 0 */
+int n = gen_tick(&track, &state, tick, ev, 8);
+/* ev[0..n-1]: note, velocity, gate length and offset in ticks */
+```
+
+## Build and test
+
+```
+make test   # host tests with ASan/UBSan
+make arm    # compile check for Cortex-M4
+```
+
+## Licence
+
+MIT, see `LICENSE`.
