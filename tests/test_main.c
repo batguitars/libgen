@@ -1938,6 +1938,220 @@ static void test_locks(void)
   record_locks(&t, &l, &st, 3000, a, 512);
 }
 
+static void test_kind_storage(void)
+{
+  gen_track_t t, u;
+  uint8_t buf[GEN_PACKED_SIZE];
+  gen_track_init(&t);
+  CHECK_EQ(t.kind, GEN_KIND_NOTE);
+  t.kind = GEN_KIND_FX;
+  u = t;
+  u.kind = GEN_KIND_CC;
+  CHECK(!gen_track_equal(&t, &u));
+  CHECK_EQ(gen_track_pack(&t, buf, sizeof(buf)), GEN_PACKED_SIZE);
+  CHECK_EQ(buf[0], 7);
+  CHECK_EQ(gen_track_unpack(&u, buf, sizeof(buf)), 0);
+  CHECK(gen_track_equal(&t, &u));
+  /* version 6 blocks: note tracks */
+  buf[0] = 6;
+  CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V6), 0);
+  CHECK_EQ(u.kind, GEN_KIND_NOTE);
+  buf[0] = 7;
+  CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V6), -1);
+  buf[62] = 9;
+  CHECK_EQ(gen_track_unpack(&u, buf, sizeof(buf)), 0);
+  CHECK_EQ(u.kind, GEN_KIND_NOTE);
+}
+
+static int cc_run(gen_cc_t *c, gen_cc_state_t *st, uint32_t from, uint32_t to,
+                  gen_cc_event_t *all, int max, uint32_t *ticks)
+{
+  gen_cc_event_t ev[GEN_CC_KNOBS];
+  int n = 0;
+  for(uint32_t tick = from; tick < to; ++tick) {
+    int k = gen_cc_tick(c, st, tick, ev, GEN_CC_KNOBS);
+    for(int i = 0; i < k && n < max; ++i) {
+      if( ticks ) ticks[n] = tick;
+      all[n++] = ev[i];
+    }
+  }
+  return n;
+}
+
+static void test_cc(void)
+{
+  static gen_cc_t c, c2;
+  static gen_cc_event_t ev[1024];
+  static uint32_t at[1024];
+  gen_cc_state_t st;
+  int n, i;
+
+  CHECK_EQ(sizeof(gen_cc_t), 6 + GEN_CC_KNOBS * (3 + 4 + GEN_LANE_STEPS));
+  gen_cc_init(&c);
+  CHECK_EQ(c.knob[0].cc, 70);
+  CHECK_EQ(c.knob[13].cc, 83);
+  CHECK_EQ(c.knob[5].value, 64);
+
+  /* nothing to send without presets and lanes */
+  gen_cc_state_reset(&st);
+  CHECK_EQ(cc_run(&c, &st, 0, 2 * 384, ev, 1024, NULL), 0);
+
+  /* presets: sent once at the start */
+  c.knob[2].flags = GEN_CC_PRESET;
+  c.knob[2].value = 100;
+  c.knob[9].flags = GEN_CC_PRESET;
+  c.knob[9].cc = 7;
+  c.knob[9].value = 3;
+  gen_cc_state_reset(&st);
+  n = cc_run(&c, &st, 0, 384, ev, 1024, NULL);
+  CHECK_EQ(n, 2);
+  CHECK(ev[0].cc == 72 && ev[0].value == 100);
+  CHECK(ev[1].cc == 7 && ev[1].value == 3);
+
+  /* a lane: a new value per rate step (1/16 = 24 ticks), +/-64 at 100 % */
+  gen_cc_init(&c);
+  c.knob[0].lane.amount = 100;
+  gen_cc_state_reset(&st);
+  n = cc_run(&c, &st, 0, 384, ev, 1024, at);
+  CHECK(n >= 12 && n <= 16);
+  for(i = 0; i < n; ++i) {
+    int lv = c.knob[0].lane.value[at[i] / 24 % 16];
+    int expect = 64 + (lv - 128) * 100 * 64 / 12800;
+    CHECK_EQ(ev[i].cc, 70);
+    CHECK_EQ(ev[i].value, expect < 0 ? 0 : (expect > 127 ? 127 : expect));
+    CHECK_EQ(at[i] % 24, 0u);
+  }
+  /* inverted (-): mirrored around the knob value (+/-1 rounding) */
+  {
+    int up, down;
+    c.knob[0].lane.amount = 50;
+    up = gen_cc_output(&c, &st, 0, 0);
+    c.knob[0].lane.amount = (uint8_t)(int8_t)-50;
+    down = gen_cc_output(&c, &st, 0, 0);
+    CHECK(up != 64);
+    CHECK(up - 64 == 64 - down || up - 64 == 64 - down + 1 || up - 64 == 64 - down - 1);
+  }
+  /* slew: values in between, at most every GEN_CC_RES ticks */
+  gen_cc_init(&c);
+  c.knob[1].lane.amount = 100;
+  c.knob[1].lane.slew = 100;
+  gen_cc_state_reset(&st);
+  n = cc_run(&c, &st, 0, 384, ev, 1024, at);
+  CHECK(n > 40);
+  for(i = 1; i < n; ++i)
+    CHECK(at[i] - at[i-1] >= GEN_CC_RES);
+  /* touch: the value to send now, not sent again by the lane */
+  gen_cc_init(&c);
+  gen_cc_state_reset(&st);
+  c.knob[4].value = 99;
+  CHECK_EQ(gen_cc_touch(&c, &st, 4, 0), 99);
+  CHECK_EQ(st.last[4], 99);
+  CHECK_EQ(gen_cc_touch(&c, &st, 14, 0), 0);
+  /* evolution: deterministic, 0 = unchanged */
+  gen_cc_init(&c);
+  c.knob[3].lane.amount = 80;
+  c2 = c;
+  gen_cc_state_reset(&st);
+  cc_run(&c, &st, 0, 4 * 384, ev, 1024, NULL);
+  CHECK(memcmp(&c, &c2, sizeof(c)) == 0);
+  c.evolution = 100;
+  c2 = c;
+  gen_cc_state_reset(&st);
+  cc_run(&c, &st, 0, 4 * 384, ev, 1024, NULL);
+  CHECK(memcmp(c.knob[3].lane.value, c2.knob[3].lane.value, 16) != 0);
+  CHECK(memcmp(c.knob[2].lane.value, c2.knob[2].lane.value, 16) == 0);
+  /* reseed */
+  memcpy(&c2, &c, sizeof(c));
+  gen_cc_reseed(&c, 999);
+  CHECK(memcmp(c.knob[0].lane.value, c2.knob[0].lane.value, 16) != 0);
+  /* garbage */
+  memset(&c, 0xff, sizeof(c));
+  gen_cc_sanitize(&c);
+  CHECK_EQ(c.version, GEN_CC_VERSION);
+  CHECK_EQ(c.knob[0].cc, 70);
+  memset(&c, 0xe7, sizeof(c));
+  c.version = GEN_CC_VERSION;
+  gen_cc_sanitize(&c);
+  CHECK(c.knob[1].cc < 128 && c.knob[1].value < 128 && c.rate == GEN_DIV_1_16 && c.evolution == 100);
+  CHECK_EQ(c.knob[1].flags, GEN_CC_PRESET);
+  memset(&c, 0x91, sizeof(c));
+  gen_cc_state_reset(&st);
+  n = cc_run(&c, &st, 0, 3000, ev, 1024, NULL);
+  for(i = 0; i < n; ++i)
+    CHECK(ev[i].cc < 128 && ev[i].value < 128);
+  /* catch up after a jump */
+  gen_cc_init(&c);
+  c.knob[0].lane.amount = 100;
+  gen_cc_state_reset(&st);
+  gen_cc_tick(&c, &st, 0, ev, 14);
+  n = gen_cc_tick(&c, &st, 100000, ev, 14);
+  CHECK(n <= 14);
+}
+
+static void test_fx(void)
+{
+  gen_fx_t fx;
+  gen_track_t t, e;
+  gen_state_t st;
+  gen_event_t ev[32];
+  uint8_t notes[12] = { 67, 60, 64, 60, 72, 74, 76, 77, 79, 81, 83, 84 };
+  int n;
+
+  gen_fx_reset(&fx);
+  gen_fx_note(&fx, 60, 1, 0);
+  gen_fx_note(&fx, 64, 1, 0);
+  gen_fx_note(&fx, 64, 1, 0);   /* twice */
+  CHECK_EQ(fx.count, 2);
+  gen_fx_note(&fx, 60, 0, 0);
+  CHECK_EQ(fx.count, 1);
+  CHECK_EQ(fx.notes[0], 64);
+  gen_fx_note(&fx, 64, 0, 0);
+  gen_fx_note(&fx, 64, 0, 0);
+  CHECK_EQ(fx.count, 0);
+  CHECK_EQ(fx.down, 0);
+  /* hold: stays after release, a new chord replaces it */
+  gen_fx_note(&fx, 60, 1, 1);
+  gen_fx_note(&fx, 63, 1, 1);
+  gen_fx_note(&fx, 60, 0, 1);
+  gen_fx_note(&fx, 63, 0, 1);
+  CHECK_EQ(fx.count, 2);
+  gen_fx_note(&fx, 50, 1, 1);
+  CHECK_EQ(fx.count, 1);
+  CHECK_EQ(fx.notes[0], 50);
+  gen_fx_note(&fx, 52, 1, 1);  /* added while 50 is held */
+  CHECK_EQ(fx.count, 2);
+  for(int i = 0; i < 12; ++i)
+    gen_fx_note(&fx, notes[i], 1, 0);
+  CHECK_EQ(fx.count, GEN_MAX_PITCHES);
+
+  /* menu: sorted, unique, max. 8 */
+  gen_track_init(&t);
+  CHECK_EQ(gen_fx_menu(&t, notes, 0, &e), 0);
+  CHECK(gen_track_equal(&t, &e));
+  n = gen_fx_menu(&t, notes, 12, &e);
+  CHECK_EQ(n, 8);
+  CHECK_EQ(e.num_pitches, 8);
+  CHECK_EQ(e.pitches[0], 60); CHECK_EQ(e.pitches[1], 64); CHECK_EQ(e.pitches[2], 67);
+  CHECK_EQ(e.pitches[7], 79);
+  n = gen_fx_menu(&t, notes, 3, &e);
+  CHECK_EQ(n, 3);
+  CHECK_EQ(e.pitches[3], 0);
+
+  /* played as the chord of the pulses */
+  t.pulses = 4;
+  gen_fx_menu(&t, notes, 3, &e);
+  gen_state_reset(&st);
+  n = 0;
+  for(uint32_t tick = 0; tick < 96; ++tick) {
+    int k = gen_tick(&e, &st, tick, ev, 32);
+    for(int i = 0; i < k; ++i) {
+      CHECK(ev[i].note == 60 || ev[i].note == 64 || ev[i].note == 67);
+      ++n;
+    }
+  }
+  CHECK_EQ(n, 3);
+}
+
 static void test_harmony(void)
 {
   gen_track_t t, before;
@@ -2006,6 +2220,9 @@ int main(void)
   test_cycles();
   test_random();
   test_locks();
+  test_kind_storage();
+  test_cc();
+  test_fx();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

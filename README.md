@@ -59,7 +59,17 @@ plan.
 - gen_tick_work(): gen_tick_full() with caller scratch memory
   (gen_work_t, ~250 bytes) for hosts with small task stacks; 152 bytes of
   stack on Cortex-M4 instead of 280.
-- Next: CC and FX tracks (G9).
+- G9 track types (kind Note/CC/FX, storage version 7):
+  CC tracks: 14 knobs (CC number, value, preset flag, random lane with
+  amount -100..100, a negative amount inverts, phase, slew), rate and
+  evolution; gen_cc_tick() sends the presets on the first call, then the
+  lanes every 4 ticks, only changed values; gen_cc_touch() for a turned
+  knob. gen_cc_t has only bytes.
+  FX tracks: gen_fx_menu() makes the pitch menu from held notes (sorted,
+  unique, max. 8); gen_fx_note() is a small note stack with hold for
+  hosts without one. Not: per-step CC locks, pass-through without
+  pulses.
+- Next: integration into the PER|FORMER.
 
 ## Usage
 
