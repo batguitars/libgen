@@ -38,7 +38,16 @@ plan.
   gen_tick_cycles(). gen_cycles_t has only bytes and is stored as it is
   (own version byte). Manual pulses and the user scale are not part of
   cycles.
-- Next: random, per-step locks.
+- G8 random lanes: 14 targets, each with a 16-step lane (values 0..255
+  from a seed), amount -100..100 (the sign selects the behaviour, e.g.
+  mono/poly for note targets), phase, slew; evolution (chance of new
+  values while playing) and rate per track. Cycle lanes (steps, pulses,
+  cycles skip/repeat, division, velocity, pitch, scale) move per loop,
+  rate lanes (sustain, repeats, time, voicing/style, range, accent,
+  timing) per rate division. gen_tick_full(); gen_random_t has only bytes.
+  Timing only moves notes later (no extra lookahead). Not yet: channel,
+  probability reload, length/random start.
+- Next: per-step locks and retrigger.
 
 ## Usage
 

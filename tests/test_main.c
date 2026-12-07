@@ -1457,6 +1457,315 @@ static void test_cycles(void)
   }
 }
 
+typedef struct { uint32_t tick, loops; uint8_t note, velocity; uint16_t length; } rrec_t;
+
+static int record_full(const gen_track_t *t, const gen_cycles_t *c, gen_random_t *r,
+                       gen_state_t *st, uint32_t ticks, rrec_t *rec, int max)
+{
+  gen_event_t ev[32];
+  int n = 0;
+  for(uint32_t tick = 0; tick < ticks; ++tick) {
+    int k = gen_tick_full(t, c, r, st, tick, ev, 32);
+    for(int i = 0; i < k && n < max; ++i) {
+      rec[n].tick = tick + ev[i].offset;
+      rec[n].loops = st->loops;
+      rec[n].note = ev[i].note;
+      rec[n].velocity = ev[i].velocity;
+      rec[n].length = ev[i].length;
+      ++n;
+    }
+  }
+  return n;
+}
+
+static void test_random(void)
+{
+  static gen_random_t r, r2;
+  static rrec_t a[512], b[512];
+  gen_track_t t;
+  gen_state_t st;
+  gen_cycles_t c;
+  int n, m, i;
+
+  gen_random_init(&r);
+  CHECK_EQ(r.version, GEN_RANDOM_VERSION);
+  CHECK_EQ(r.rate, GEN_DIV_1_16);
+  CHECK_EQ(gen_random_active(&r), 0);
+  CHECK_EQ(sizeof(gen_random_t), 6 + GEN_R_COUNT * (4 + GEN_LANE_STEPS));
+  for(uint8_t k = 0; k < GEN_R_COUNT; ++k) {
+    CHECK(strlen(gen_random_name(k)) <= 5);
+    CHECK_EQ(r.lane[k].target, k);
+  }
+  CHECK(strcmp(gen_random_name(GEN_R_COUNT), "?") == 0);
+  CHECK(gen_random_is_cycle(GEN_R_SCALE) && !gen_random_is_cycle(GEN_R_SUSTAIN));
+
+  /* lanes from the seed: deterministic, other seed -> other values */
+  gen_random_init(&r2);
+  CHECK(memcmp(&r, &r2, sizeof(r)) == 0);
+  gen_random_reseed(&r2, 77);
+  CHECK(memcmp(r.lane[0].value, r2.lane[0].value, GEN_LANE_STEPS) != 0);
+  {
+    int lo = 0, hi = 0; /* values spread over the range */
+    for(i = 0; i < GEN_LANE_STEPS * GEN_R_COUNT; ++i) {
+      uint8_t v = r.lane[i / GEN_LANE_STEPS].value[i % GEN_LANE_STEPS];
+      lo += v < 64;
+      hi += v >= 192;
+    }
+    CHECK(lo > 20 && hi > 20);
+  }
+
+  /* amount, phase */
+  gen_random_set_amount(&r, GEN_R_PITCH, 150);
+  CHECK_EQ(gen_random_amount(&r, GEN_R_PITCH), 100);
+  gen_random_set_amount(&r, GEN_R_PITCH, -150);
+  CHECK_EQ(gen_random_amount(&r, GEN_R_PITCH), -100);
+  CHECK_EQ(gen_random_active(&r), 1);
+  gen_random_set_amount(&r, GEN_R_PITCH, 0);
+  CHECK_EQ(gen_random_active(&r), 0);
+  r.lane[GEN_R_PITCH].phase = 3;
+  CHECK_EQ(gen_random_value(&r, GEN_R_PITCH, 0), r.lane[GEN_R_PITCH].value[3]);
+  CHECK_EQ(gen_random_value(&r, GEN_R_PITCH, 14), r.lane[GEN_R_PITCH].value[1]);
+  r.lane[GEN_R_PITCH].phase = 0;
+
+  /* without active lanes: the same as gen_tick() */
+  gen_track_init(&t);
+  t.pulses = 5;
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 4 * 384, a, 512);
+  gen_state_reset(&st);
+  m = record_full(&t, NULL, NULL, &st, 4 * 384, b, 512);
+  CHECK_EQ(n, m);
+  for(i = 0; i < n && i < m; ++i)
+    CHECK(a[i].tick == b[i].tick && a[i].note == b[i].note && a[i].velocity == b[i].velocity);
+
+  /* velocity, mono (-): all notes of a loop the same, from the lane value */
+  gen_track_init(&t);
+  t.pulses = 4;
+  gen_pitch_toggle(&t, 64);
+  gen_pitch_toggle(&t, 67);
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_VELOCITY, -100);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 4 * 384, a, 512);
+  CHECK_EQ(n, 4 * 4 * 3);
+  for(i = 0; i < n; ++i) {
+    int v = r.lane[GEN_R_VELOCITY].value[a[i].loops];
+    int expect = 100 - 100 * v * 100 / 25500;
+    if( expect < 1 ) expect = 1;
+    CHECK_EQ(a[i].velocity, expect);
+  }
+  /* poly (+): the notes of a chord differ */
+  gen_random_set_amount(&r, GEN_R_VELOCITY, 100);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 4 * 384, a, 512);
+  {
+    int differ = 0;
+    for(i = 0; i + 2 < n; i += 3)
+      differ += a[i].velocity != a[i+1].velocity || a[i].velocity != a[i+2].velocity;
+    CHECK(differ > 8);
+  }
+  /* the same again: deterministic */
+  gen_state_reset(&st);
+  m = record_full(&t, NULL, &r, &st, 4 * 384, b, 512);
+  CHECK_EQ(n, m);
+  for(i = 0; i < n && i < m; ++i)
+    CHECK_EQ(a[i].velocity, b[i].velocity);
+
+  /* pitch, mono: chord moved by the same scale steps (chromatic) */
+  gen_random_set_amount(&r, GEN_R_VELOCITY, 0);
+  gen_random_set_amount(&r, GEN_R_PITCH, -100);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 4 * 384, a, 512);
+  CHECK_EQ(n, 48);
+  for(i = 0; i < n; i += 3) {
+    int sh = (r.lane[GEN_R_PITCH].value[a[i].loops] - 128) * 100 * 7 / (128 * 100);
+    CHECK_EQ(a[i].note, 60 + sh);
+    CHECK_EQ(a[i+1].note, 64 + sh);
+    CHECK_EQ(a[i+2].note, 67 + sh);
+  }
+
+  /* steps (-): the loops get shorter, 16 pulses -> one note per step */
+  gen_track_init(&t);
+  t.pulses = 16;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_STEPS, -100);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 6 * 384, a, 512);
+  {
+    int per_loop[8] = { 0 };
+    for(i = 0; i < n; ++i)
+      if( a[i].loops < 8 )
+        ++per_loop[a[i].loops];
+    for(i = 0; i < 4; ++i) {
+      int v = r.lane[GEN_R_STEPS].value[i];
+      CHECK_EQ(per_loop[i], 16 - v * 100 * 15 / 25500);
+    }
+  }
+
+  /* timing (rate lane, +): notes later by up to 1/32, never earlier;
+   * sustain: shorter */
+  gen_track_init(&t);
+  t.pulses = 16;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_TIMING, 100);
+  gen_random_set_amount(&r, GEN_R_SUSTAIN, -100);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 2 * 384, a, 512);
+  CHECK_EQ(n, 32);
+  {
+    int later = 0, shorter = 0;
+    for(i = 0; i < n; ++i) {
+      int dt = (int)a[i].tick - i * 24;
+      CHECK(dt >= 0 && dt <= GEN_PPQN / 8);
+      later += dt > 0;
+      shorter += a[i].length < gen_gate_length(&t);
+      /* mono sustain: lane step i (rate 1/16) */
+      CHECK_EQ(a[i].length, (uint16_t)(gen_gate_length(&t) - gen_gate_length(&t) * r.lane[GEN_R_SUSTAIN].value[i % 16] * 100 / 25500 < 1 ? 1 :
+                gen_gate_length(&t) - gen_gate_length(&t) * r.lane[GEN_R_SUSTAIN].value[i % 16] * 100 / 25500));
+    }
+    CHECK(later > 16 && shorter > 16);
+  }
+
+  /* accent with slew: rate 1/4, steps of 1/16 glide from the previous lane
+   * value to the current one */
+  gen_random_init(&r);
+  r.rate = GEN_DIV_1_4;
+  gen_random_set_amount(&r, GEN_R_ACCENT, -100);
+  r.lane[GEN_R_ACCENT].slew = 100;
+  memset(r.lane[GEN_R_ACCENT].value, 128, GEN_LANE_STEPS); /* +0 */
+  t.velocity = 60;
+  r.lane[GEN_R_ACCENT].value[1] = 255;                      /* +63 */
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 384, a, 512);
+  CHECK_EQ(n, 16);
+  CHECK_EQ(a[0].velocity, 60); CHECK_EQ(a[3].velocity, 60);
+  CHECK_EQ(a[4].velocity, 60);                  /* glide starts at the old value */
+  CHECK_EQ(a[5].velocity, 60 + 15);
+  CHECK_EQ(a[6].velocity, 60 + 31);
+  CHECK_EQ(a[7].velocity, 60 + 47);
+  CHECK_EQ(a[8].velocity, 60 + 63);             /* lane step 2 starts at 255 */
+  CHECK(a[9].velocity < a[8].velocity);         /* and glides back to 128 */
+
+  /* evolution: 0 = lanes stay, 100 = new values while playing */
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_ACCENT, 50);
+  r2 = r;
+  gen_state_reset(&st);
+  record_full(&t, NULL, &r, &st, 4 * 384, a, 512);
+  CHECK(memcmp(&r, &r2, sizeof(r)) == 0);
+  r.evolution = 100;
+  r2 = r;
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 4 * 384, a, 512);
+  CHECK(memcmp(r.lane[GEN_R_ACCENT].value, r2.lane[GEN_R_ACCENT].value, GEN_LANE_STEPS) != 0);
+  CHECK(memcmp(r.lane[GEN_R_PITCH].value, r2.lane[GEN_R_PITCH].value, GEN_LANE_STEPS) == 0); /* inactive */
+  /* reproducible from the same start */
+  {
+    gen_random_t r3 = r2;
+    gen_state_reset(&st);
+    m = record_full(&t, NULL, &r3, &st, 4 * 384, b, 512);
+    CHECK_EQ(n, m);
+    for(i = 0; i < n && i < m; ++i)
+      CHECK_EQ(a[i].velocity, b[i].velocity);
+    CHECK(memcmp(&r3, &r, sizeof(r)) == 0);
+  }
+
+  /* cycles: + always skip (values 255): slots 0 2 0 2; - repeat: 0 0 0 0 */
+  gen_track_init(&t);
+  t.pulses = 1;
+  gen_cycles_init(&c);
+  for(uint8_t k = 0; k < 4; ++k)
+    gen_cycle_set(&c, k, GEN_P_TRANSPOSE, k);
+  for(int pass = 0; pass < 2; ++pass) {
+    gen_random_init(&r);
+    gen_random_set_amount(&r, GEN_R_CYCLES, pass ? -100 : 100);
+    memset(r.lane[GEN_R_CYCLES].value, 255, GEN_LANE_STEPS);
+    gen_state_reset(&st);
+    n = record_full(&t, &c, &r, &st, 4 * 384, a, 512);
+    CHECK_EQ(n, 4);
+    for(i = 0; i < n; ++i)
+      CHECK_EQ(a[i].note, 60 + (pass ? 0 : (i & 1) * 2));
+  }
+
+  /* division (+, values 255): x2 or /2 each loop; (-): straight <-> triplet */
+  gen_track_init(&t);
+  t.pulses = 16;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_DIVISION, -100);
+  memset(r.lane[GEN_R_DIVISION].value, 255, GEN_LANE_STEPS);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 2 * 384, a, 512);
+  CHECK(n >= 17);
+  CHECK_EQ(a[1].tick - a[0].tick, GEN_PPQN / 6);  /* 1/16 -> 1/24 */
+  gen_random_set_amount(&r, GEN_R_DIVISION, 100);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 4 * 384, a, 512);
+  {
+    /* within a loop all steps have the same length, x2 or /2 */
+    int fast = 0, slow = 0;
+    uint32_t len = 0;
+    for(i = 0; i + 1 < n; ++i) {
+      uint32_t d = a[i+1].tick - a[i].tick;
+      if( a[i].loops != a[i+1].loops ) {
+        len = 0;
+        continue;
+      }
+      if( len == 0 ) {
+        len = d;
+        CHECK(d == GEN_PPQN / 8 || d == GEN_PPQN / 2);
+        fast += d == GEN_PPQN / 8;
+        slow += d == GEN_PPQN / 2;
+      }
+      CHECK_EQ(d, len);
+    }
+    CHECK(fast > 0 && slow > 0);
+  }
+
+  /* scale (-, 255): C major -> A minor */
+  gen_track_init(&t);
+  t.scale = GEN_SCALE_MAJOR;
+  t.pulses = 1;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_SCALE, -100);
+  memset(r.lane[GEN_R_SCALE].value, 255, GEN_LANE_STEPS);
+  gen_random_set_amount(&r, GEN_R_PITCH, -100);
+  memset(r.lane[GEN_R_PITCH].value, 128 + 37, GEN_LANE_STEPS); /* +2 scale steps */
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 384, a, 512);
+  CHECK_EQ(n, 1);
+  CHECK_EQ(a[0].note, 64);  /* 60 is in A minor; +2 steps: D, E */
+
+  /* repeats (+): more repeats; voicing (+) */
+  gen_track_init(&t);
+  t.pulses = 1;
+  t.repeats = 1;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_REPEATS, 100);
+  memset(r.lane[GEN_R_REPEATS].value, 255, GEN_LANE_STEPS);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 384, a, 512);
+  CHECK_EQ(n, 1 + 1 + 16);
+
+  /* garbage */
+  memset(&r, 0xff, sizeof(r));
+  gen_random_sanitize(&r);
+  CHECK_EQ(r.version, GEN_RANDOM_VERSION);
+  CHECK_EQ(gen_random_active(&r), 0);
+  memset(&r, 0xff, sizeof(r));
+  r.version = GEN_RANDOM_VERSION;
+  gen_random_sanitize(&r);
+  CHECK_EQ(gen_random_amount(&r, 0), -1);
+  CHECK(r.lane[3].phase < 16 && r.lane[3].slew <= 100 && r.rate == GEN_DIV_1_16 && r.evolution == 100);
+  /* playback is safe with unsanitized data */
+  memset(&r, 0x9c, sizeof(r));
+  gen_track_init(&t);
+  t.pulses = 7;
+  t.repeats = 3;
+  gen_cycles_init(&c);
+  gen_state_reset(&st);
+  record_full(&t, &c, &r, &st, 3000, a, 512);
+}
+
 static void test_harmony(void)
 {
   gen_track_t t, before;
@@ -1523,6 +1832,7 @@ int main(void)
   test_groove();
   test_params();
   test_cycles();
+  test_random();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
