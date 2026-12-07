@@ -60,7 +60,17 @@ static void test_defaults(void)
   CHECK_EQ(t.sustain, 50);
   s = t;
   gen_track_sanitize(&s);
-  CHECK(memcmp(&s, &t, sizeof(t)) == 0);
+  CHECK(gen_track_equal(&s, &t));
+
+  /* equality ignores padding bytes and detects every field */
+  memset(&s, 0xaa, sizeof(s));
+  gen_track_init(&s);
+  CHECK(gen_track_equal(&s, &t));
+  s.del_mask = 1;
+  CHECK(!gen_track_equal(&s, &t));
+  s = t; s.free_div++;  CHECK(!gen_track_equal(&s, &t));
+  s = t; s.note++;      CHECK(!gen_track_equal(&s, &t));
+  s = t; s.rotate++;    CHECK(!gen_track_equal(&s, &t));
 }
 
 static void test_euclid_patterns(void)
@@ -284,15 +294,15 @@ static void test_storage(void)
   CHECK_EQ(gen_track_pack(&t, buf, GEN_PACKED_SIZE - 1), 0);
   n = gen_track_pack(&t, buf, sizeof(buf));
   CHECK_EQ(n, GEN_PACKED_SIZE);
-  memset(&u, 0, sizeof(u));
+  memset(&u, 0x55, sizeof(u));
   CHECK_EQ(gen_track_unpack(&u, buf, n), 0);
-  CHECK(memcmp(&t, &u, sizeof(t)) == 0);
+  CHECK(gen_track_equal(&t, &u));
 
   /* wrong version and short buffer give defaults */
   buf[0] = 99;
   CHECK_EQ(gen_track_unpack(&u, buf, n), -1);
   gen_track_init(&t);
-  CHECK(memcmp(&t, &u, sizeof(t)) == 0);
+  CHECK(gen_track_equal(&t, &u));
   buf[0] = GEN_PACK_VERSION;
   CHECK_EQ(gen_track_unpack(&u, buf, n - 1), -1);
 

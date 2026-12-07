@@ -58,6 +58,20 @@ void gen_track_sanitize(gen_track_t *t)
   t->note = clamp_u8(t->note, 0, 127);
 }
 
+int gen_track_equal(const gen_track_t *a, const gen_track_t *b)
+{
+  return a->steps == b->steps &&
+    a->pulses == b->pulses &&
+    a->rotate == b->rotate &&
+    a->division == b->division &&
+    a->free_div == b->free_div &&
+    a->velocity == b->velocity &&
+    a->sustain == b->sustain &&
+    a->note == b->note &&
+    a->add_mask == b->add_mask &&
+    a->del_mask == b->del_mask;
+}
+
 uint16_t gen_division_ticks(const gen_track_t *t)
 {
   if( t->division < GEN_DIV_FREE )

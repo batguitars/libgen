@@ -82,6 +82,10 @@ typedef struct {
 void     gen_track_init(gen_track_t *t);
 void     gen_track_sanitize(gen_track_t *t);
 
+/* 1 if all parameters are equal. Use this instead of memcmp(): the struct
+ * has padding bytes. */
+int      gen_track_equal(const gen_track_t *a, const gen_track_t *b);
+
 uint16_t gen_division_ticks(const gen_track_t *t);
 uint16_t gen_gate_length(const gen_track_t *t);
 
