@@ -47,7 +47,19 @@ plan.
   timing) per rate division. gen_tick_full(); gen_random_t has only bytes.
   Timing only moves notes later (no extra lookahead). Not yet: channel,
   probability reload, length/random start.
-- Next: per-step locks and retrigger.
+- G7 per-step locks and retrigger: up to 64 locked values shared by all
+  steps (velocity, sustain, scale, root, transpose, style, flags,
+  voicing, repeats, repeat time, ramp, pace, range, accent, probability
+  and the pitch menu as a whole; not the rhythm structure, phrase/groove
+  shapes, timing or delay), store/follow/copy/clear like cycles (shared
+  code). A step's locks apply until the next step, and repeat chains keep
+  the locks of their origin step. Retrigger steps restart the style, the
+  phrase, the groove and the rate lanes (gen_rel_tick()). gen_tick_full()
+  takes the locks; gen_locks_t has only bytes.
+- gen_tick_work(): gen_tick_full() with caller scratch memory
+  (gen_work_t, ~250 bytes) for hosts with small task stacks; 152 bytes of
+  stack on Cortex-M4 instead of 280.
+- Next: CC and FX tracks (G9).
 
 ## Usage
 

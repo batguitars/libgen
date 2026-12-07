@@ -1465,7 +1465,7 @@ static int record_full(const gen_track_t *t, const gen_cycles_t *c, gen_random_t
   gen_event_t ev[32];
   int n = 0;
   for(uint32_t tick = 0; tick < ticks; ++tick) {
-    int k = gen_tick_full(t, c, r, st, tick, ev, 32);
+    int k = gen_tick_full(t, c, r, NULL, st, tick, ev, 32);
     for(int i = 0; i < k && n < max; ++i) {
       rec[n].tick = tick + ev[i].offset;
       rec[n].loops = st->loops;
@@ -1766,6 +1766,178 @@ static void test_random(void)
   record_full(&t, &c, &r, &st, 3000, a, 512);
 }
 
+static int record_locks(const gen_track_t *t, const gen_locks_t *l, gen_state_t *st,
+                        uint32_t ticks, rrec_t *rec, int max)
+{
+  gen_event_t ev[32];
+  int n = 0;
+  for(uint32_t tick = 0; tick < ticks; ++tick) {
+    int k = gen_tick_full(t, NULL, NULL, l, st, tick, ev, 32);
+    for(int i = 0; i < k && n < max; ++i) {
+      rec[n].tick = tick + ev[i].offset;
+      rec[n].loops = (uint32_t)st->pos;   /* the step */
+      rec[n].note = ev[i].note;
+      rec[n].velocity = ev[i].velocity;
+      rec[n].length = ev[i].length;
+      ++n;
+    }
+  }
+  return n;
+}
+
+static void test_locks(void)
+{
+  static gen_locks_t l;
+  static rrec_t a[512];
+  gen_track_t t, e, before, after;
+  gen_state_t st;
+  int n, i, v;
+
+  CHECK_EQ(sizeof(gen_locks_t), 4 + GEN_MAX_STEPS / 8 + 3 * GEN_MAX_LOCKS);
+  gen_locks_init(&l);
+  CHECK_EQ(l.version, GEN_LOCKS_VERSION);
+
+  /* lockable parameters */
+  CHECK(gen_lockable(GEN_P_VELOCITY) && gen_lockable(GEN_P_TRANSPOSE) && gen_lockable(GEN_P_PITCH0 + 7));
+  CHECK(gen_lockable(GEN_P_NUM_PITCHES) && gen_lockable(GEN_P_REPEATS));
+  CHECK(!gen_lockable(GEN_P_STEPS) && !gen_lockable(GEN_P_DIVISION) && !gen_lockable(GEN_P_TIMING));
+  CHECK(!gen_lockable(GEN_P_DELAY) && !gen_lockable(GEN_P_PHRASE) && !gen_lockable(GEN_P_COUNT));
+  CHECK_EQ(gen_lock_set(&l, 3, GEN_P_STEPS, 4), -2);
+  CHECK_EQ(gen_lock_set(&l, 64, GEN_P_VELOCITY, 4), -1);
+  CHECK_EQ(l.count, 0);
+
+  /* step 4 louder and transposed, step 8 a chord */
+  gen_track_init(&t);
+  t.pulses = 16;
+  CHECK_EQ(gen_lock_set(&l, 4, GEN_P_VELOCITY, 30), 0);
+  CHECK_EQ(gen_lock_set(&l, 4, GEN_P_TRANSPOSE, 5), 0);
+  gen_lock_apply(&t, &l, 8, &before);
+  after = before;
+  gen_pitch_toggle(&after, 64);
+  CHECK_EQ(gen_lock_store(&l, 8, &t, &before, &after), 0);
+  CHECK_EQ(gen_lock_count(&l, 4), 2);
+  CHECK_EQ(gen_lock_count(&l, 8), 1 + GEN_MAX_PITCHES);
+  CHECK(gen_lock_get(&l, 4, GEN_P_VELOCITY, &v) && v == 30);
+  gen_state_reset(&st);
+  n = record_locks(&t, &l, &st, 384, a, 512);
+  CHECK_EQ(n, 17);
+  for(i = 0; i < n; ++i) {
+    int step = (int)a[i].loops;
+    if( step == 4 ) {
+      CHECK_EQ(a[i].velocity, 30);
+      CHECK_EQ(a[i].note, 65);
+    } else if( step == 8 ) {
+      CHECK(a[i].note == 60 || a[i].note == 64);
+      CHECK_EQ(a[i].velocity, 100);
+    } else {
+      CHECK_EQ(a[i].velocity, 100);
+      CHECK_EQ(a[i].note, 60);
+    }
+  }
+
+  /* not lockable: not stored, -2 */
+  gen_lock_apply(&t, &l, 2, &before);
+  after = before;
+  after.steps = 8;
+  after.sustain = 10;
+  CHECK_EQ(gen_lock_store(&l, 2, &t, &before, &after), -2);
+  CHECK_EQ(gen_lock_count(&l, 2), 1);
+  gen_lock_apply(&t, &l, 2, &e);
+  CHECK_EQ(e.steps, 16);
+  CHECK_EQ(e.sustain, 10);
+
+  /* repeats of a locked step use its locks until the next step */
+  gen_locks_init(&l);
+  gen_track_init(&t);
+  t.pulses = 4;              /* steps 0 4 8 12 */
+  gen_lock_set(&l, 0, GEN_P_REPEATS, 3);
+  gen_lock_set(&l, 0, GEN_P_REP_DIVISION, GEN_DIV_1_32);
+  gen_state_reset(&st);
+  n = record_locks(&t, &l, &st, 384, a, 512);
+  CHECK_EQ(n, 4 + 3);
+  CHECK_EQ(a[1].tick, 12); CHECK_EQ(a[3].tick, 36); CHECK_EQ(a[4].tick, 96);
+
+  /* follow, copy, clear */
+  gen_locks_init(&l);
+  gen_track_init(&t);
+  gen_lock_set(&l, 1, GEN_P_VELOCITY, 50);
+  before = t;
+  t.velocity = 90;
+  gen_locks_follow(&l, &before, &t);
+  gen_lock_get(&l, 1, GEN_P_VELOCITY, &v);
+  CHECK_EQ(v, 40);
+  CHECK_EQ(gen_lock_copy(&l, 1, 9), 0);
+  CHECK_EQ(gen_lock_count(&l, 9), 1);
+  gen_lock_clear(&l, 1);
+  CHECK_EQ(gen_lock_count(&l, 1), 0);
+  gen_lock_clear_param(&l, GEN_P_VELOCITY);
+  CHECK_EQ(l.count, 0);
+
+  /* retrigger: step 8 restarts the style (Ramp over a 4-note menu) */
+  gen_locks_init(&l);
+  gen_track_init(&t);
+  t.pulses = 16;
+  t.style = GEN_STYLE_RAMP;
+  t.flags = GEN_FLAG_MONO;
+  gen_pitch_toggle(&t, 62);
+  gen_pitch_toggle(&t, 64);
+  gen_pitch_toggle(&t, 67);
+  gen_retrig_set(&l, 6, 1);
+  CHECK(gen_retrig(&l, 6) && !gen_retrig(&l, 5));
+  gen_state_reset(&st);
+  n = record_locks(&t, &l, &st, 2 * 384, a, 512);
+  CHECK_EQ(n, 32);
+  CHECK_EQ(a[6].note, a[0].note);
+  CHECK_EQ(a[7].note, a[1].note);
+  CHECK_EQ(a[22].note, a[6].note);   /* again in loop 2 */
+  {
+    int differ = 0;  /* without the retrigger the ramp goes on */
+    gen_locks_init(&l);
+    gen_state_reset(&st);
+    record_locks(&t, &l, &st, 384, a + 64, 64);
+    for(i = 6; i < 16; ++i)
+      differ += a[64 + i].note != a[i].note;
+    CHECK(differ > 0);
+  }
+  gen_retrig_set(&l, 6, 1);
+  gen_retrig_set(&l, 6, 0);
+  CHECK(!gen_retrig(&l, 6));
+
+  /* retrigger restarts the phrase: offsets of steps 8.. = those of 0.. */
+  gen_track_init(&t);
+  t.pulses = 16;
+  t.phrase = GEN_PHRASE_SAW;
+  t.range = 7;
+  t.phrase_bars = 1;
+  gen_locks_init(&l);
+  gen_retrig_set(&l, 8, 1);
+  gen_state_reset(&st);
+  n = record_locks(&t, &l, &st, 384, a, 512);
+  CHECK_EQ(n, 16);
+  CHECK(a[7].note > a[0].note);
+  for(i = 0; i < 8; ++i)
+    CHECK_EQ(a[8 + i].note, a[i].note);
+  CHECK_EQ(gen_rel_tick(&st, 400), 400u - 8u * 24u);
+
+  /* garbage */
+  memset(&l, 0xff, sizeof(l));
+  gen_locks_sanitize(&l);
+  CHECK_EQ(l.version, GEN_LOCKS_VERSION);
+  CHECK_EQ(l.count, 0);
+  gen_locks_init(&l);
+  l.count = 3;
+  l.lock[0][0] = 1;  l.lock[0][1] = GEN_P_VELOCITY; l.lock[0][2] = 9;
+  l.lock[1][0] = 1;  l.lock[1][1] = GEN_P_STEPS;    l.lock[1][2] = 9;  /* not lockable */
+  l.lock[2][0] = 99; l.lock[2][1] = GEN_P_VELOCITY; l.lock[2][2] = 9;  /* no step */
+  gen_locks_sanitize(&l);
+  CHECK_EQ(l.count, 1);
+  memset(&l, 0xa7, sizeof(l));
+  gen_track_init(&t);
+  t.pulses = 9;
+  gen_state_reset(&st);
+  record_locks(&t, &l, &st, 3000, a, 512);
+}
+
 static void test_harmony(void)
 {
   gen_track_t t, before;
@@ -1833,6 +2005,7 @@ int main(void)
   test_params();
   test_cycles();
   test_random();
+  test_locks();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
