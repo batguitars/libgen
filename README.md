@@ -11,9 +11,13 @@ plan.
 ## Status
 
 - G0/G1 rhythm engine: 1-64 steps, Euclidean pulses, manual pulses (added and
-  removed), rotate, 12 divisions + free division, sustain, velocity, a single
-  note, versioned storage.
-- Next: pitch menu and scales, voicing/style, note repeater.
+  removed), rotate, 12 divisions + free division, sustain, velocity,
+  versioned storage.
+- G2 pitch: pitch menu of 1-8 notes (played as a chord), 7 scales + user
+  scale, root, transpose in scale steps, harmony (moves one chord tone per
+  step, smallest move first, round robin). Storage version 2 (version 1
+  blocks still load).
+- Next: voicing/style (incl. mono), note repeater.
 
 ## Usage
 

@@ -69,7 +69,9 @@ static void test_defaults(void)
   s.del_mask = 1;
   CHECK(!gen_track_equal(&s, &t));
   s = t; s.free_div++;  CHECK(!gen_track_equal(&s, &t));
-  s = t; s.note++;      CHECK(!gen_track_equal(&s, &t));
+  s = t; s.pitches[0]++; CHECK(!gen_track_equal(&s, &t));
+  s = t; s.transpose--; CHECK(!gen_track_equal(&s, &t));
+  s = t; s.user_scale ^= 2; CHECK(!gen_track_equal(&s, &t));
   s = t; s.rotate++;    CHECK(!gen_track_equal(&s, &t));
 }
 
@@ -287,7 +289,14 @@ static void test_storage(void)
   t.free_div = 301;
   t.velocity = 77;
   t.sustain = 93;
-  t.note = 36;
+  t.num_pitches = 0;
+  gen_pitch_toggle(&t, 36);  /* empty menu: {36} */
+  gen_pitch_toggle(&t, 43);
+  t.scale = GEN_SCALE_USER;
+  t.root = 7;
+  t.user_scale = 0x0a95;
+  t.transpose = -13;
+  t.harmony_next = 1;
   t.add_mask = 0x8000000000000001ull;
   t.del_mask = 0x0123456789abcdefull & ((1ull << 48) - 1);
 
@@ -317,7 +326,192 @@ static void test_storage(void)
   CHECK_EQ(u.free_div, GEN_FREE_DIV_MAX);
   CHECK_EQ(u.velocity, 127);
   CHECK_EQ(u.sustain, GEN_SUSTAIN_MAX);
-  CHECK_EQ(u.note, 127);
+  CHECK_EQ(u.num_pitches, 1);     /* 255 pitches: invalid -> default */
+  CHECK_EQ(u.pitches[0], GEN_DEFAULT_NOTE);
+  CHECK_EQ(u.scale, GEN_SCALE_CHROMATIC);
+  CHECK_EQ(u.root, 255 % 12);
+  CHECK_EQ(u.user_scale, 0x0fff);
+  CHECK_EQ(u.transpose, -1);
+  CHECK_EQ(u.harmony_next, 0);
+
+  /* version 1 block (27 bytes): note becomes the pitch menu */
+  {
+    static const uint8_t v1[GEN_PACKED_SIZE_V1] = {
+      1, 16, 5, 2, GEN_DIV_1_8, 24, 0, 90, 40, 48, 0,
+      0x04, 0, 0, 0, 0, 0, 0, 0,   0x01, 0, 0, 0, 0, 0, 0, 0 };
+    CHECK_EQ(gen_track_unpack(&u, v1, sizeof(v1)), 0);
+    CHECK_EQ(u.steps, 16);
+    CHECK_EQ(u.pulses, 5);
+    CHECK_EQ(u.rotate, 2);
+    CHECK_EQ(u.division, GEN_DIV_1_8);
+    CHECK_EQ(u.velocity, 90);
+    CHECK_EQ(u.sustain, 40);
+    CHECK_EQ(u.num_pitches, 1);
+    CHECK_EQ(u.pitches[0], 48);
+    CHECK_EQ(u.add_mask, 4);
+    CHECK_EQ(u.del_mask, 1);
+    CHECK_EQ(u.scale, GEN_SCALE_CHROMATIC);
+    CHECK_EQ(u.transpose, 0);
+  }
+}
+
+static void test_scales(void)
+{
+  gen_track_t t;
+  gen_track_init(&t);
+
+  CHECK_EQ(gen_scale_mask(&t), 0x0fff);
+  t.scale = GEN_SCALE_MAJOR;
+  CHECK_EQ(gen_scale_mask(&t), 0x0ab5);
+  t.root = 2; /* D major: D E F# G A B C# */
+  CHECK_EQ(gen_scale_mask(&t), (1<<2)|(1<<4)|(1<<6)|(1<<7)|(1<<9)|(1<<11)|(1<<1));
+  t.root = 0;
+
+  /* quantize moves down to the scale */
+  CHECK_EQ(gen_quantize(&t, 60), 60);
+  CHECK_EQ(gen_quantize(&t, 61), 60);
+  CHECK_EQ(gen_quantize(&t, 66), 65);
+  CHECK_EQ(gen_quantize(&t, 0), 0);
+  t.root = 5; /* F major: lowest scale note is 0 (C) */
+  CHECK_EQ(gen_quantize(&t, 0), 0);
+  t.scale = GEN_SCALE_IWATO; t.root = 1; /* C# D F# G B: note 0 isn't in it */
+  CHECK_EQ(gen_quantize(&t, 0), 1);
+  t.scale = GEN_SCALE_MAJOR; t.root = 0;
+
+  /* shifting in scale steps */
+  CHECK_EQ(gen_scale_shift(&t, 60, 0), 60);
+  CHECK_EQ(gen_scale_shift(&t, 60, 1), 62);
+  CHECK_EQ(gen_scale_shift(&t, 60, 2), 64);
+  CHECK_EQ(gen_scale_shift(&t, 60, 7), 72);
+  CHECK_EQ(gen_scale_shift(&t, 60, -1), 59);
+  CHECK_EQ(gen_scale_shift(&t, 60, -7), 48);
+  CHECK_EQ(gen_scale_shift(&t, 61, 1), 62);  /* quantized to 60 first */
+  CHECK_EQ(gen_scale_shift(&t, 127, 1), -1);
+  CHECK_EQ(gen_scale_shift(&t, 0, -1), -1);
+  t.scale = GEN_SCALE_PENTATONIC;
+  CHECK_EQ(gen_scale_shift(&t, 60, 5), 72);
+
+  /* user scale: root always included */
+  t.scale = GEN_SCALE_USER;
+  t.user_scale = (1<<4) | (1<<7);
+  gen_track_sanitize(&t);
+  CHECK_EQ(gen_scale_mask(&t), (1<<0)|(1<<4)|(1<<7));
+  CHECK_EQ(gen_scale_shift(&t, 60, 3), 72);
+
+  CHECK(strcmp(gen_scale_name(GEN_SCALE_MINOR), "Minor") == 0);
+  CHECK(strcmp(gen_scale_name(GEN_SCALE_COUNT), "?") == 0);
+  for(int i = 0; i < GEN_SCALE_COUNT; ++i)
+    CHECK(strlen(gen_scale_name((uint8_t)i)) <= 5);
+}
+
+static void test_pitch_menu(void)
+{
+  gen_track_t t;
+  uint8_t notes[GEN_MAX_PITCHES];
+  gen_track_init(&t);
+
+  CHECK_EQ(t.num_pitches, 1);
+  CHECK(gen_pitch_in_menu(&t, 60));
+  CHECK_EQ(gen_pitch_toggle(&t, 60), 0); /* last note stays */
+  CHECK_EQ(gen_pitch_toggle(&t, 67), 1);
+  CHECK_EQ(gen_pitch_toggle(&t, 64), 1);
+  CHECK_EQ(t.num_pitches, 3);
+  CHECK_EQ(t.pitches[0], 60);
+  CHECK_EQ(t.pitches[1], 64);
+  CHECK_EQ(t.pitches[2], 67);
+  CHECK_EQ(gen_pitch_toggle(&t, 64), 1);
+  CHECK_EQ(t.num_pitches, 2);
+  CHECK_EQ(t.pitches[1], 67);
+  CHECK_EQ(t.pitches[2], 0);
+  CHECK_EQ(gen_pitch_toggle(&t, 128), 0);
+  for(int i = 0; i < 10; ++i)
+    gen_pitch_toggle(&t, (uint8_t)(70 + i));
+  CHECK_EQ(t.num_pitches, GEN_MAX_PITCHES);
+  CHECK_EQ(gen_pitch_toggle(&t, 100), 0); /* full */
+
+  /* output: quantized and transposed in scale steps, duplicates dropped */
+  gen_track_init(&t);
+  gen_pitch_toggle(&t, 64);
+  gen_pitch_toggle(&t, 67);
+  t.scale = GEN_SCALE_MAJOR;
+  CHECK_EQ(gen_pitch_notes(&t, notes), 3);
+  CHECK_EQ(notes[0], 60); CHECK_EQ(notes[1], 64); CHECK_EQ(notes[2], 67);
+  t.transpose = 1; /* C major triad -> D minor triad */
+  CHECK_EQ(gen_pitch_notes(&t, notes), 3);
+  CHECK_EQ(notes[0], 62); CHECK_EQ(notes[1], 65); CHECK_EQ(notes[2], 69);
+  t.transpose = 0;
+  gen_pitch_toggle(&t, 61); /* quantized to 60: dropped */
+  CHECK_EQ(t.num_pitches, 4);
+  CHECK_EQ(gen_pitch_notes(&t, notes), 3);
+  /* notes beyond 127 are dropped */
+  gen_track_init(&t);
+  gen_pitch_toggle(&t, 125);
+  t.transpose = 5;
+  CHECK_EQ(gen_pitch_notes(&t, notes), 1);
+  CHECK_EQ(notes[0], 65);
+
+  /* playback: one event per note */
+  {
+    gen_state_t st;
+    gen_event_t ev[GEN_MAX_PITCHES];
+    gen_track_init(&t);
+    t.pulses = 16;
+    gen_pitch_toggle(&t, 64);
+    gen_pitch_toggle(&t, 67);
+    gen_state_reset(&st);
+    CHECK_EQ(gen_tick(&t, &st, 0, ev, GEN_MAX_PITCHES), 3);
+    CHECK_EQ(ev[2].note, 67);
+    CHECK_EQ(ev[2].length, ev[0].length);
+    CHECK_EQ(ev[1].velocity, t.velocity);
+    CHECK_EQ(gen_tick(&t, &st, 24, ev, 2), 2); /* limited by max_events */
+  }
+}
+
+static void test_harmony(void)
+{
+  gen_track_t t, before;
+  gen_track_init(&t);
+  t.scale = GEN_SCALE_MAJOR;
+  gen_pitch_toggle(&t, 64);
+  gen_pitch_toggle(&t, 67); /* C E G */
+
+  /* up: all tones move 2 semitones except E -> F (1): E moves */
+  CHECK_EQ(gen_harmony(&t, 1), 1);
+  CHECK_EQ(t.pitches[0], 60); CHECK_EQ(t.pitches[1], 65); CHECK_EQ(t.pitches[2], 67);
+
+  /* down right away doesn't undo: round robin starts after F, at G
+   * (G -> E, 3 semitones, F is taken), then C -> B (1), F -> E (1):
+   * C moves, the first tone with the smallest move */
+  before = t;
+  CHECK_EQ(gen_harmony(&t, -1), 1);
+  CHECK(!gen_track_equal(&t, &before));
+  CHECK_EQ(t.num_pitches, 3);
+  CHECK_EQ(t.pitches[0], 59); CHECK_EQ(t.pitches[1], 65); CHECK_EQ(t.pitches[2], 67);
+
+  /* tones stay unique and in the scale over many steps */
+  gen_track_init(&t);
+  t.scale = GEN_SCALE_MINOR;
+  t.root = 9;
+  gen_pitch_toggle(&t, 57);
+  gen_pitch_toggle(&t, 64);
+  gen_pitch_toggle(&t, 72);
+  for(int i = 0; i < 200; ++i) {
+    gen_harmony(&t, (i / 7) % 2 ? -1 : 1);
+    CHECK_EQ(t.num_pitches, 4);
+    for(int j = 0; j < t.num_pitches; ++j) {
+      CHECK(gen_quantize(&t, t.pitches[j]) == t.pitches[j]);
+      if( j )
+        CHECK(t.pitches[j] > t.pitches[j-1]);
+    }
+  }
+
+  /* a single tone moves like transpose, and stops at the top */
+  gen_track_init(&t);
+  t.pitches[0] = 126;
+  CHECK_EQ(gen_harmony(&t, 1), 1);
+  CHECK_EQ(t.pitches[0], 127);
+  CHECK_EQ(gen_harmony(&t, 1), 0);
+  CHECK_EQ(gen_harmony(&t, 0), 0);
 }
 
 int main(void)
@@ -330,6 +524,9 @@ int main(void)
   test_division_and_gate();
   test_playback();
   test_storage();
+  test_scales();
+  test_pitch_menu();
+  test_harmony();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
