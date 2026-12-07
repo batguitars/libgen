@@ -31,7 +31,14 @@ plan.
   delay +/-1/4, bipolar probability with phase. The generator decides
   ahead of time when notes move earlier (gen_lookahead()), events carry
   their offset. Storage version 6.
-- Next: cycles, random, per-step locks.
+- G6 cycles: parameter IDs (gen_param_get/set/range/name), 1-16 cycle
+  slots played one per loop of the track, up to 48 overrides shared by
+  all slots, mute, clear, copy, store an edit of a slot
+  (gen_cycle_store()), relative edits of all slots (gen_cycles_follow()),
+  gen_tick_cycles(). gen_cycles_t has only bytes and is stored as it is
+  (own version byte). Manual pulses and the user scale are not part of
+  cycles.
+- Next: random, per-step locks.
 
 ## Usage
 

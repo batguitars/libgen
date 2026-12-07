@@ -1220,6 +1220,243 @@ static void test_groove(void)
   CHECK_EQ(t.probability, -GEN_PROB_MAX);
 }
 
+static void test_params(void)
+{
+  gen_track_t t, u;
+  gen_track_init(&t);
+  for(uint8_t id = 0; id < GEN_P_COUNT; ++id) {
+    int min, max;
+    gen_param_range(id, &min, &max);
+    CHECK(min < max);
+    CHECK(strlen(gen_param_name(id)) <= 5 && strcmp(gen_param_name(id), "?") != 0);
+    /* set/get round trip at both ends */
+    u = t;
+    gen_param_set(&u, id, max);
+    CHECK_EQ(gen_param_get(&u, id), max);
+    gen_param_set(&u, id, min - 5);
+    CHECK_EQ(gen_param_get(&u, id), min);
+  }
+  CHECK(strcmp(gen_param_name(GEN_P_COUNT), "?") == 0);
+  CHECK_EQ(gen_param_get(&t, GEN_P_PITCH0), 60);
+  CHECK_EQ(gen_param_get(&t, GEN_P_COUNT), 0);
+  gen_param_set(&t, GEN_P_COUNT, 5); /* ignored */
+  CHECK_EQ(sizeof(gen_cycles_t), 6 + 3 * GEN_MAX_CYCLE_EDITS);
+}
+
+static void test_cycles(void)
+{
+  gen_track_t t, e, before, after;
+  gen_cycles_t c;
+  gen_state_t st;
+  rec_t r[256];
+  int v, n, i;
+
+  gen_track_init(&t);
+  gen_cycles_init(&c);
+  CHECK_EQ(c.num_cycles, GEN_DEFAULT_CYCLES);
+
+  /* overrides */
+  CHECK_EQ(gen_cycle_get(&c, 1, GEN_P_TRANSPOSE, &v), 0);
+  CHECK_EQ(gen_cycle_set(&c, 1, GEN_P_TRANSPOSE, -3), 0);
+  CHECK_EQ(gen_cycle_get(&c, 1, GEN_P_TRANSPOSE, &v), 1);
+  CHECK_EQ(v, -3);
+  CHECK_EQ(gen_cycle_set(&c, 1, GEN_P_TRANSPOSE, 99), 0); /* clamped */
+  gen_cycle_get(&c, 1, GEN_P_TRANSPOSE, &v);
+  CHECK_EQ(v, GEN_TRANSPOSE_MAX);
+  CHECK_EQ(c.count, 1);
+  CHECK_EQ(gen_cycle_set(&c, 16, GEN_P_STEPS, 3), -1);
+  CHECK_EQ(gen_cycle_set(&c, 0, GEN_P_COUNT, 3), -1);
+  gen_cycle_set(&c, 1, GEN_P_TRANSPOSE, 2);
+
+  /* apply */
+  CHECK_EQ(gen_cycle_apply(&t, &c, 0, &e), 0);
+  CHECK(gen_track_equal(&e, &t));
+  CHECK_EQ(gen_cycle_apply(&t, &c, 1, &e), 1);
+  CHECK_EQ(e.transpose, 2);
+  gen_cycle_set(&c, 2, GEN_P_PULSES, 60); /* sanitized against the steps */
+  gen_cycle_apply(&t, &c, 2, &e);
+  CHECK_EQ(e.pulses, 16);
+
+  /* playback: one pulse per bar, 4 cycles: notes 60, 62 (+2 steps
+   * chromatic), muted, 60 */
+  gen_cycle_clear(&c, 2);
+  CHECK_EQ(gen_cycle_edits(&c, 2), 0);
+  gen_cycle_mute(&c, 2, 1);
+  CHECK(gen_cycle_muted(&c, 2));
+  CHECK(!gen_cycle_muted(&c, 3));
+  t.pulses = 1;
+  gen_state_reset(&st);
+  {
+    gen_event_t ev[8];
+    uint8_t notes[16];
+    int k = 0;
+    for(uint32_t tick = 0; tick < 8 * 384; ++tick) {
+      n = gen_tick_cycles(&t, &c, &st, tick, ev, 8);
+      for(i = 0; i < n && k < 16; ++i)
+        notes[k++] = ev[i].note;
+    }
+    CHECK_EQ(k, 6);
+    CHECK_EQ(notes[0], 60); CHECK_EQ(notes[1], 62); CHECK_EQ(notes[2], 60);
+    CHECK_EQ(notes[3], 60); CHECK_EQ(notes[4], 62); CHECK_EQ(notes[5], 60);
+    CHECK_EQ(gen_cycle_current(&c, &st), 3);
+  }
+  gen_cycle_mute(&c, 2, 0);
+  CHECK(!gen_cycle_muted(&c, 2));
+
+  /* number of cycles: 2 -> slots 0 1 0 1 */
+  c.num_cycles = 2;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 4 * 384, r, 64);  /* without cycles */
+  CHECK_EQ(n, 4);
+  for(i = 0; i < n; ++i)
+    CHECK_EQ(r[i].note, 60);
+  gen_state_reset(&st);
+  {
+    gen_event_t ev[8];
+    int k = 0, notes[8];
+    for(uint32_t tick = 0; tick < 4 * 384; ++tick) {
+      n = gen_tick_cycles(&t, &c, &st, tick, ev, 8);
+      for(i = 0; i < n && k < 8; ++i)
+        notes[k++] = ev[i].note;
+    }
+    CHECK_EQ(k, 4);
+    CHECK_EQ(notes[1], 62); CHECK_EQ(notes[3], 62);
+  }
+  c.num_cycles = 4;
+
+  /* a cycle with other steps and division */
+  gen_cycles_init(&c);
+  gen_cycle_set(&c, 1, GEN_P_STEPS, 8);
+  gen_cycle_set(&c, 1, GEN_P_PULSES, 8);
+  gen_state_reset(&st);
+  {
+    gen_event_t ev[8];
+    int ons[4] = { 0, 0, 0, 0 };
+    for(uint32_t tick = 0; tick < 384 + 8 * 24 + 384; ++tick) {
+      uint8_t slot = gen_cycle_current(&c, &st);
+      n = gen_tick_cycles(&t, &c, &st, tick, ev, 8);
+      (void)slot;
+      ons[gen_cycle_current(&c, &st)] += n;
+    }
+    CHECK_EQ(ons[0], 1);
+    CHECK_EQ(ons[1], 8);  /* 8 steps with 8 pulses */
+    CHECK_EQ(ons[2], 1);
+  }
+
+  /* store: edit in a slot */
+  gen_cycles_init(&c);
+  gen_track_init(&t);
+  gen_cycle_apply(&t, &c, 3, &before);
+  after = before;
+  after.velocity = 80;
+  after.flags = GEN_FLAG_MONO;
+  CHECK_EQ(gen_cycle_store(&c, 3, &t, &before, &after), 0);
+  CHECK_EQ(gen_cycle_edits(&c, 3), 2);
+  gen_cycle_apply(&t, &c, 3, &e);
+  CHECK(gen_track_equal(&e, &after));
+  /* back to the track's value removes the override */
+  before = e;
+  after = e;
+  after.velocity = 100;
+  gen_cycle_store(&c, 3, &t, &before, &after);
+  CHECK_EQ(gen_cycle_edits(&c, 3), 1);
+  /* pitch menu: stored as a whole, removed as a whole */
+  gen_cycle_apply(&t, &c, 3, &before);
+  after = before;
+  gen_pitch_toggle(&after, 64);
+  gen_pitch_toggle(&after, 67);
+  gen_cycle_store(&c, 3, &t, &before, &after);
+  CHECK_EQ(gen_cycle_edits(&c, 3), 1 + 1 + GEN_MAX_PITCHES);
+  gen_cycle_apply(&t, &c, 3, &e);
+  CHECK_EQ(e.num_pitches, 3);
+  CHECK_EQ(e.pitches[2], 67);
+  CHECK_EQ(gen_cycle_copy(&c, 3, 5), 0);
+  before = e;
+  after = e;
+  after.num_pitches = 1;
+  after.pitches[1] = after.pitches[2] = 0;
+  gen_cycle_store(&c, 3, &t, &before, &after);
+  CHECK_EQ(gen_cycle_edits(&c, 3), 1);
+  CHECK_EQ(gen_cycle_edits(&c, 5), 1 + 1 + GEN_MAX_PITCHES); /* the copy stays */
+  /* harmony in a slot: chord changes only there */
+  gen_cycle_apply(&t, &c, 5, &before);
+  after = before;
+  gen_harmony(&after, 1);
+  gen_cycle_store(&c, 5, &t, &before, &after);
+  gen_cycle_apply(&t, &c, 5, &e);
+  CHECK_EQ(e.pitches[0], 61);  /* chromatic: C -> C# */
+  gen_cycle_apply(&t, &c, 0, &e);
+  CHECK_EQ(e.num_pitches, 1);
+
+  /* follow: relative edit outside of cycle edit */
+  gen_cycles_init(&c);
+  gen_track_init(&t);
+  gen_cycle_set(&c, 1, GEN_P_VELOCITY, 120);
+  gen_cycle_set(&c, 2, GEN_P_VELOCITY, 50);
+  gen_cycle_set(&c, 2, GEN_P_FLAGS, GEN_FLAG_DOWN);
+  gen_cycle_set(&c, 2, GEN_P_TRANSPOSE, -5);
+  before = t;
+  t.velocity = 110;
+  t.flags = GEN_FLAG_MONO;
+  t.transpose = -2;
+  gen_cycles_follow(&c, &before, &t);
+  gen_cycle_get(&c, 1, GEN_P_VELOCITY, &v); CHECK_EQ(v, 127);  /* clamped */
+  gen_cycle_get(&c, 2, GEN_P_VELOCITY, &v); CHECK_EQ(v, 60);
+  gen_cycle_get(&c, 2, GEN_P_FLAGS, &v);    CHECK_EQ(v, GEN_FLAG_DOWN | GEN_FLAG_MONO);
+  gen_cycle_get(&c, 2, GEN_P_TRANSPOSE, &v); CHECK_EQ(v, -7);
+
+  /* clear a parameter in all slots */
+  gen_cycle_clear_param(&c, GEN_P_VELOCITY);
+  CHECK_EQ(gen_cycle_get(&c, 1, GEN_P_VELOCITY, &v), 0);
+  CHECK_EQ(gen_cycle_get(&c, 2, GEN_P_VELOCITY, &v), 0);
+  CHECK_EQ(gen_cycle_edits(&c, 2), 2);
+
+  /* pool limits */
+  gen_cycles_init(&c);
+  for(i = 0; i < GEN_MAX_CYCLE_EDITS; ++i)
+    CHECK_EQ(gen_cycle_set(&c, (uint8_t)(i % 16), (uint8_t)(i / 16), 1), 0);
+  CHECK_EQ(gen_cycle_set(&c, 0, GEN_P_DELAY, 1), -1);
+  CHECK_EQ(gen_cycle_set(&c, 0, GEN_P_STEPS, 9), 0);  /* existing: ok */
+  CHECK_EQ(gen_cycle_copy(&c, 0, 1), 0);               /* same size */
+  gen_cycle_clear(&c, 2);
+  gen_cycle_clear(&c, 3);
+  CHECK_EQ(c.count, GEN_MAX_CYCLE_EDITS - 6);
+  CHECK_EQ(gen_cycle_copy(&c, 0, 2), 0);
+  CHECK_EQ(gen_cycle_copy(&c, 0, 3), 0);
+  CHECK_EQ(gen_cycle_copy(&c, 0, 3), 0);
+  gen_cycle_clear(&c, 4);
+  CHECK_EQ(gen_cycle_set(&c, 4, GEN_P_DELAY, 1), 0);
+  CHECK_EQ(gen_cycle_set(&c, 5, GEN_P_DELAY, 1), 0);
+  CHECK_EQ(gen_cycle_set(&c, 6, GEN_P_DELAY, 1), 0);
+  CHECK_EQ(gen_cycle_copy(&c, 0, 4), -1);              /* 3 more needed, 2 free */
+
+  /* sanitize: garbage from storage */
+  memset(&c, 0xee, sizeof(c));
+  gen_cycles_sanitize(&c);
+  CHECK_EQ(c.version, GEN_CYCLES_VERSION);
+  CHECK_EQ(c.count, 0);
+  CHECK_EQ(c.num_cycles, GEN_DEFAULT_CYCLES);
+  gen_cycles_init(&c);
+  c.num_cycles = 0;
+  c.count = 3;
+  c.edit[0][0] = 1;  c.edit[0][1] = GEN_P_STEPS; c.edit[0][2] = 4;
+  c.edit[1][0] = 17; c.edit[1][1] = GEN_P_STEPS; c.edit[1][2] = 4;
+  c.edit[2][0] = 2;  c.edit[2][1] = 200;         c.edit[2][2] = 4;
+  gen_cycles_sanitize(&c);
+  CHECK_EQ(c.num_cycles, 1);
+  CHECK_EQ(c.count, 1);
+  /* playback is safe with unsanitized data */
+  memset(&c, 0xff, sizeof(c));
+  gen_track_init(&t);
+  t.pulses = 4;
+  gen_state_reset(&st);
+  {
+    gen_event_t ev[8];
+    for(uint32_t tick = 0; tick < 2000; ++tick)
+      gen_tick_cycles(&t, &c, &st, tick, ev, 8);
+  }
+}
+
 static void test_harmony(void)
 {
   gen_track_t t, before;
@@ -1284,6 +1521,8 @@ int main(void)
   test_repeater();
   test_phrase();
   test_groove();
+  test_params();
+  test_cycles();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
