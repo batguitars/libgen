@@ -308,6 +308,14 @@ static void test_storage(void)
   t.phrase = GEN_PHRASE_SINE;
   t.range = -7;
   t.phrase_bars = 13;
+  t.groove = GEN_GROOVE_SINE;
+  t.accent = -42;
+  t.groove_bars = 9;
+  t.timing = 37;
+  t.timing_mult = 2;
+  t.delay = -50;
+  t.probability = -66;
+  t.prob_phase = 201;
   t.add_mask = 0x8000000000000001ull;
   t.del_mask = 0x0123456789abcdefull & ((1ull << 48) - 1);
 
@@ -354,6 +362,14 @@ static void test_storage(void)
   CHECK_EQ(u.phrase, GEN_PHRASE_CAD1);
   CHECK_EQ(u.range, -1);
   CHECK_EQ(u.phrase_bars, GEN_PHRASE_BARS_MAX);
+  CHECK_EQ(u.groove, GEN_GROOVE_BEAT);
+  CHECK_EQ(u.accent, -1);
+  CHECK_EQ(u.groove_bars, GEN_GROOVE_BARS_MAX);
+  CHECK_EQ(u.timing, -1);
+  CHECK_EQ(u.timing_mult, GEN_TIMING_MULT_MAX);
+  CHECK_EQ(u.delay, -1);
+  CHECK_EQ(u.probability, -1);
+  CHECK_EQ(u.prob_phase, 255);
   CHECK_EQ(u.voicing, -1);
 
   /* version 2 block: voicing/style get their defaults */
@@ -400,6 +416,19 @@ static void test_storage(void)
     CHECK_EQ(u.phrase_bars, 4);
     buf[0] = 5;
     CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V4), -1);
+
+    /* version 5 block: groove gets its defaults */
+    v.accent = 50;
+    v.delay = 7;
+    gen_track_pack(&v, buf, sizeof(buf));
+    buf[0] = 5;
+    CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V5), 0);
+    CHECK_EQ(u.range, 5);
+    CHECK_EQ(u.accent, 0);
+    CHECK_EQ(u.delay, 0);
+    CHECK_EQ(u.groove_bars, 4);
+    buf[0] = 6;
+    CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V5), -1);
   }
 
   /* version 1 block (27 bytes): note becomes the pitch menu */
@@ -709,7 +738,7 @@ static int record(const gen_track_t *t, gen_state_t *st, uint32_t from, uint32_t
   for(uint32_t tick = from; tick < from + ticks; ++tick) {
     int k = gen_tick(t, st, tick, ev, 32);
     for(int i = 0; i < k && n < max; ++i) {
-      rec[n].tick = tick;
+      rec[n].tick = tick + ev[i].offset; /* when it plays */
       rec[n].note = ev[i].note;
       rec[n].velocity = ev[i].velocity;
       rec[n].length = ev[i].length;
@@ -1008,6 +1037,189 @@ static void test_phrase(void)
   CHECK_EQ(t.phrase_bars, 1);
 }
 
+static void test_groove(void)
+{
+  gen_track_t t;
+  gen_state_t st;
+  rec_t r[1100];
+  int n, i;
+
+  gen_track_init(&t);
+
+  /* accent: off by default */
+  CHECK_EQ(gen_accent_velocity(&t, 0, 0), 100);
+  CHECK_EQ(gen_groove_shape(&t, 0, 0), 256);  /* beat: 1st step high */
+  CHECK_EQ(gen_groove_shape(&t, 1, 0), 32);
+  CHECK_EQ(gen_groove_shape(&t, 17, 0), 32);  /* 16-step profile */
+  t.accent = 100;
+  CHECK_EQ(gen_accent_velocity(&t, 0, 0), 127);
+  CHECK_EQ(gen_accent_velocity(&t, 1, 0), 5);   /* 100 - 95.25 */
+  t.velocity = 60;
+  t.accent = 50;
+  CHECK_EQ(gen_accent_velocity(&t, 0, 0), 124); /* 60 + 63.5 */
+  t.accent = -100;
+  CHECK_EQ(gen_accent_velocity(&t, 0, 0), 1);
+  t.velocity = 100;
+
+  /* waves over groove_bars */
+  t.groove = GEN_GROOVE_SAW;
+  t.groove_bars = 1;
+  t.accent = 100;
+  CHECK_EQ(gen_groove_shape(&t, 5, 192), 128);
+  CHECK_EQ(gen_accent_velocity(&t, 5, 192), 100);
+  CHECK_EQ(gen_accent_velocity(&t, 5, 0), 1);
+  t.groove_bars = 2;
+  CHECK_EQ(gen_groove_shape(&t, 5, 384), 128);
+  for(i = 0; i < GEN_GROOVE_COUNT; ++i)
+    CHECK(strlen(gen_groove_name((uint8_t)i)) <= 5);
+  CHECK(strcmp(gen_groove_name(GEN_GROOVE_COUNT), "?") == 0);
+
+  /* timing: every 2nd 16th (24 ticks) moves up to 12 ticks */
+  gen_track_init(&t);
+  CHECK_EQ(gen_timing_shift(&t, 24), 0);
+  t.timing = 100;
+  CHECK_EQ(gen_timing_shift(&t, 24), 12);
+  CHECK_EQ(gen_timing_shift(&t, 48), 0);
+  CHECK_EQ(gen_timing_shift(&t, 72), 12);
+  t.timing = -50;
+  CHECK_EQ(gen_timing_shift(&t, 24), -6);
+  t.timing_mult = 1;  /* x2: every 2nd 8th */
+  CHECK_EQ(gen_timing_shift(&t, 24), 0);
+  CHECK_EQ(gen_timing_shift(&t, 48), -12);
+  t.timing_mult = 0;
+
+  /* lookahead: only for early moves */
+  t.timing = 100;
+  CHECK_EQ(gen_lookahead(&t), 0);
+  t.timing = -100;
+  CHECK_EQ(gen_lookahead(&t), 12);
+  t.delay = -10;
+  CHECK_EQ(gen_lookahead(&t), 22);
+  t.timing = 0;
+  t.delay = 20;
+  CHECK_EQ(gen_lookahead(&t), 0);
+
+  /* playback: swing late, swing early, delay */
+  t.delay = 0;
+  t.pulses = 16;
+  t.timing = 100;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 96, r, 64);
+  CHECK_EQ(n, 4);
+  CHECK_EQ(r[0].tick, 0); CHECK_EQ(r[1].tick, 36); CHECK_EQ(r[2].tick, 48); CHECK_EQ(r[3].tick, 84);
+  t.timing = -100;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 96, r, 64);
+  CHECK(n >= 4);
+  CHECK_EQ(r[0].tick, 0); CHECK_EQ(r[1].tick, 12); CHECK_EQ(r[2].tick, 48); CHECK_EQ(r[3].tick, 60);
+  t.timing = 0;
+  t.delay = 10;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 96, r, 64);
+  CHECK_EQ(n, 4);
+  CHECK_EQ(r[0].tick, 10); CHECK_EQ(r[1].tick, 34);
+  t.delay = -10;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 96, r, 64);
+  CHECK_EQ(r[0].tick, 0);   /* the first note can't be earlier than the start */
+  CHECK_EQ(r[1].tick, 14);
+  CHECK_EQ(r[2].tick, 38);
+  /* lookahead shrinks while playing: no doubled or lost steps */
+  t.delay = -10;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 48, r, 64);
+  t.delay = 0;
+  n += record(&t, &st, 48, 48, r + n, 64);
+  CHECK_EQ(n, 4);
+  CHECK_EQ(r[2].tick, 38); CHECK_EQ(r[3].tick, 72); /* 48 was decided early */
+  t.delay = 0;
+
+  /* probability: deterministic, about the right share, phase selects */
+  t.probability = 100;
+  gen_state_reset(&st);
+  CHECK_EQ(record(&t, &st, 0, 384, r, 64), 0);
+  t.probability = -100;
+  gen_state_reset(&st);
+  CHECK_EQ(record(&t, &st, 0, 384, r, 64), 0);
+  t.probability = 30;
+  {
+    int silenced = 0, differ = 0;
+    for(uint32_t p = 0; p < 1000; ++p) {
+      int a = gen_prob_silenced(&t, p, 0);
+      silenced += a;
+      t.prob_phase = 1;
+      differ += a != gen_prob_silenced(&t, p, 0);
+      t.prob_phase = 0;
+      CHECK_EQ(a, gen_prob_silenced(&t, p, 0));
+    }
+    CHECK(silenced > 250 && silenced < 350);
+    CHECK(differ > 100);
+  }
+
+  /* negative probability silences the pulse with its repeats, positive
+   * silences notes one by one */
+  t.repeats = 1;
+  t.rep_division = GEN_DIV_1_32;
+  t.pulses = 1;
+  for(int sign = -1; sign <= 1; sign += 2) {
+    int pulses_heard = 0, repeats_heard = 0, orphan = 0;
+    t.probability = (int8_t)(50 * sign);
+    gen_state_reset(&st);
+    n = record(&t, &st, 0, 200 * 384, r, 1100);
+    /* pulses on bar starts, repeats 12 ticks later */
+    for(i = 0; i < n; ++i) {
+      if( r[i].tick % 384 == 0 ) {
+        ++pulses_heard;
+      } else {
+        ++repeats_heard;
+        if( i == 0 || r[i-1].tick != r[i].tick - 12 )
+          ++orphan; /* repeat without its pulse */
+      }
+    }
+    CHECK(pulses_heard > 70 && pulses_heard < 130);
+    if( sign < 0 )
+      CHECK_EQ(orphan, 0);
+    else
+      CHECK(orphan > 20);
+    CHECK(repeats_heard > 40);
+  }
+
+  /* repeats take the accented velocity of their pulse */
+  gen_track_init(&t);
+  t.pulses = 16;
+  t.repeats = 1;
+  t.rep_division = GEN_DIV_1_32;
+  t.accent = 100;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 48, r, 64);
+  CHECK_EQ(n, 4);
+  CHECK_EQ(r[0].velocity, 127); CHECK_EQ(r[1].velocity, 127);
+  CHECK_EQ(r[2].velocity, 5);   CHECK_EQ(r[3].velocity, 5);
+
+  /* skipped ticks are caught up */
+  gen_track_init(&t);
+  t.pulses = 16;
+  gen_state_reset(&st);
+  {
+    gen_event_t ev[32];
+    CHECK_EQ(gen_tick(&t, &st, 0, ev, 32), 1);
+    CHECK_EQ(gen_tick(&t, &st, 72, ev, 32), 3); /* steps at 24, 48, 72 */
+    CHECK_EQ(gen_tick(&t, &st, 100000, ev, 32), 32); /* limited catch up */
+  }
+
+  /* sanitize */
+  t.groove = 99; t.accent = 120; t.groove_bars = 0; t.timing = -120;
+  t.timing_mult = 9; t.delay = 127; t.probability = -128;
+  gen_track_sanitize(&t);
+  CHECK_EQ(t.groove, GEN_GROOVE_BEAT);
+  CHECK_EQ(t.accent, GEN_ACCENT_MAX);
+  CHECK_EQ(t.groove_bars, 1);
+  CHECK_EQ(t.timing, -GEN_TIMING_MAX);
+  CHECK_EQ(t.timing_mult, GEN_TIMING_MULT_MAX);
+  CHECK_EQ(t.delay, GEN_DELAY_MAX);
+  CHECK_EQ(t.probability, -GEN_PROB_MAX);
+}
+
 static void test_harmony(void)
 {
   gen_track_t t, before;
@@ -1071,6 +1283,7 @@ int main(void)
   test_styles();
   test_repeater();
   test_phrase();
+  test_groove();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

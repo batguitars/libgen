@@ -26,7 +26,12 @@ plan.
 - G3 range/phrase: 4 cadence shapes (own design) and Saw/Tri/Sine/Pulse
   over 1-64 bars, range +/-24 scale steps added to the transpose.
   Storage version 5.
-- Next: groove (accent, timing, delay, probability), cycles, random.
+- G4 groove: accent +/-100 % with 4 step profiles (own) or Saw/Tri/Sine/
+  Pulse over 1-64 bars, micro timing (every 2nd subdivision x1/x2/x4),
+  delay +/-1/4, bipolar probability with phase. The generator decides
+  ahead of time when notes move earlier (gen_lookahead()), events carry
+  their offset. Storage version 6.
+- Next: cycles, random, per-step locks.
 
 ## Usage
 
