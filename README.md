@@ -17,7 +17,10 @@ plan.
   scale, root, transpose in scale steps, harmony (moves one chord tone per
   step, smallest move first, round robin). Storage version 2 (version 1
   blocks still load).
-- Next: voicing/style (incl. mono), note repeater.
+- G3 voicing/style: voicing +/-16 inversion steps, styles Fixed, Ramp,
+  Climb, Ramp up/down, Climb up/down, each poly (chord) or mono (arpeggio,
+  up or down). Storage version 3.
+- Next: note repeater, range/phrase.
 
 ## Usage
 

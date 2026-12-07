@@ -297,6 +297,9 @@ static void test_storage(void)
   t.user_scale = 0x0a95;
   t.transpose = -13;
   t.harmony_next = 1;
+  t.style = GEN_STYLE_CLIMB_UD;
+  t.flags = GEN_FLAG_MONO | GEN_FLAG_DOWN;
+  t.voicing = -5;
   t.add_mask = 0x8000000000000001ull;
   t.del_mask = 0x0123456789abcdefull & ((1ull << 48) - 1);
 
@@ -333,6 +336,28 @@ static void test_storage(void)
   CHECK_EQ(u.user_scale, 0x0fff);
   CHECK_EQ(u.transpose, -1);
   CHECK_EQ(u.harmony_next, 0);
+  CHECK_EQ(u.style, GEN_STYLE_FIXED);
+  CHECK_EQ(u.flags, GEN_FLAG_MONO | GEN_FLAG_DOWN);
+  CHECK_EQ(u.voicing, -1);
+
+  /* version 2 block: voicing/style get their defaults */
+  {
+    gen_track_t v;
+    gen_track_init(&v);
+    gen_pitch_toggle(&v, 64);
+    v.scale = GEN_SCALE_MINOR;
+    v.style = GEN_STYLE_RAMP;
+    v.voicing = 3;
+    gen_track_pack(&v, buf, sizeof(buf));
+    buf[0] = 2;
+    CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V2), 0);
+    CHECK_EQ(u.num_pitches, 2);
+    CHECK_EQ(u.scale, GEN_SCALE_MINOR);
+    CHECK_EQ(u.style, GEN_STYLE_FIXED);
+    CHECK_EQ(u.voicing, 0);
+    buf[0] = 3;
+    CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V2), -1); /* v3 needs 45 bytes */
+  }
 
   /* version 1 block (27 bytes): note becomes the pitch menu */
   {
@@ -467,6 +492,169 @@ static void test_pitch_menu(void)
   }
 }
 
+/* notes of pulse p as a string like "60 64 67" */
+static const char *pulse_str(const gen_track_t *t, uint32_t p)
+{
+  static char str[64];
+  uint8_t notes[GEN_MAX_PITCHES];
+  int i, n = gen_pulse_notes(t, p, notes), len = 0;
+  str[0] = 0;
+  for(i = 0; i < n; ++i)
+    len += snprintf(str + len, sizeof(str) - (size_t)len, i ? " %d" : "%d", notes[i]);
+  return str;
+}
+
+#define CHECK_PULSE(t, p, expected) do { \
+    const char *got_ = pulse_str(t, p); \
+    ++checks; \
+    if( strcmp(got_, expected) != 0 ) { \
+      ++failures; \
+      printf("%s:%d: pulse %d: \"%s\", expected \"%s\"\n", __FILE__, __LINE__, (int)(p), got_, expected); \
+    } \
+  } while(0)
+
+static void test_styles(void)
+{
+  gen_track_t t;
+  gen_track_init(&t);
+  gen_pitch_toggle(&t, 64);
+  gen_pitch_toggle(&t, 67); /* C E G */
+
+  /* defaults: the pitch menu as is */
+  CHECK_PULSE(&t, 0, "60 64 67");
+  CHECK_PULSE(&t, 5, "60 64 67");
+
+  /* fixed: static inversions */
+  t.voicing = 1;
+  CHECK_PULSE(&t, 0, "64 67 72");
+  CHECK_PULSE(&t, 9, "64 67 72");
+  t.voicing = 2;
+  CHECK_PULSE(&t, 0, "67 72 76");
+  t.voicing = 3;
+  CHECK_PULSE(&t, 0, "72 76 79");
+  t.voicing = 4;
+  CHECK_PULSE(&t, 0, "76 79 84");
+  t.voicing = -1;
+  CHECK_PULSE(&t, 0, "55 60 64");
+  t.voicing = -3;
+  CHECK_PULSE(&t, 0, "48 52 55");
+  t.voicing = -4;
+  CHECK_PULSE(&t, 0, "43 48 52");
+
+  /* ramp: 0..voicing inversions over the pulses */
+  t.style = GEN_STYLE_RAMP;
+  t.voicing = 2;
+  CHECK_PULSE(&t, 0, "60 64 67");
+  CHECK_PULSE(&t, 1, "64 67 72");
+  CHECK_PULSE(&t, 2, "67 72 76");
+  CHECK_PULSE(&t, 3, "60 64 67");
+  t.voicing = -1;
+  CHECK_PULSE(&t, 0, "60 64 67");
+  CHECK_PULSE(&t, 1, "55 60 64");
+  CHECK_PULSE(&t, 2, "60 64 67");
+  t.voicing = 0;
+  CHECK_PULSE(&t, 7, "60 64 67");
+
+  /* ramp up/down: 0 1 2 1 0 1 .. */
+  t.style = GEN_STYLE_RAMP_UD;
+  t.voicing = 2;
+  CHECK_PULSE(&t, 0, "60 64 67");
+  CHECK_PULSE(&t, 1, "64 67 72");
+  CHECK_PULSE(&t, 2, "67 72 76");
+  CHECK_PULSE(&t, 3, "64 67 72");
+  CHECK_PULSE(&t, 4, "60 64 67");
+  CHECK_PULSE(&t, 5, "64 67 72");
+
+  /* climb: whole chord by octaves */
+  t.style = GEN_STYLE_CLIMB;
+  t.voicing = 2;
+  CHECK_PULSE(&t, 0, "60 64 67");
+  CHECK_PULSE(&t, 1, "72 76 79");
+  CHECK_PULSE(&t, 2, "84 88 91");
+  CHECK_PULSE(&t, 3, "60 64 67");
+  t.style = GEN_STYLE_CLIMB_UD;
+  t.voicing = -1;
+  CHECK_PULSE(&t, 0, "60 64 67");
+  CHECK_PULSE(&t, 1, "48 52 55");
+  CHECK_PULSE(&t, 2, "60 64 67");
+
+  /* mono fixed: arpeggio of the chord, up or down */
+  t.style = GEN_STYLE_FIXED;
+  t.voicing = 0;
+  t.flags = GEN_FLAG_MONO;
+  CHECK_PULSE(&t, 0, "60");
+  CHECK_PULSE(&t, 1, "64");
+  CHECK_PULSE(&t, 2, "67");
+  CHECK_PULSE(&t, 3, "60");
+  t.flags = GEN_FLAG_MONO | GEN_FLAG_DOWN;
+  CHECK_PULSE(&t, 0, "67");
+  CHECK_PULSE(&t, 1, "64");
+  CHECK_PULSE(&t, 2, "60");
+  t.voicing = 1;
+  CHECK_PULSE(&t, 0, "72");
+
+  /* mono ramp: next inversion on each pass through the chord */
+  t.style = GEN_STYLE_RAMP;
+  t.voicing = 2;
+  t.flags = GEN_FLAG_MONO;
+  {
+    static const char *seq[] = { "60", "64", "67", "64", "67", "72", "67", "72", "76", "60" };
+    for(uint32_t p = 0; p < 10; ++p)
+      CHECK_PULSE(&t, p, seq[p]);
+  }
+
+  /* mono climb: octave arpeggio */
+  t.style = GEN_STYLE_CLIMB;
+  t.voicing = 1;
+  {
+    static const char *seq[] = { "60", "64", "67", "72", "76", "79", "60" };
+    for(uint32_t p = 0; p < 7; ++p)
+      CHECK_PULSE(&t, p, seq[p]);
+  }
+
+  /* range: folded back by octaves, duplicates dropped */
+  gen_track_init(&t);
+  t.pitches[0] = 120;
+  gen_pitch_toggle(&t, 124);
+  t.style = GEN_STYLE_CLIMB;
+  t.voicing = 1;
+  CHECK_PULSE(&t, 1, "120 124");   /* 132 136 -> 120 124 */
+  gen_track_init(&t);
+  t.pitches[0] = 5;
+  gen_pitch_toggle(&t, 17);
+  t.voicing = -1;                  /* 17 -> 5: duplicate */
+  CHECK_PULSE(&t, 0, "5");
+
+  /* gen_tick counts pulses for the style, not steps */
+  {
+    gen_state_t st;
+    gen_event_t ev[GEN_MAX_PITCHES];
+    gen_track_init(&t);
+    gen_pitch_toggle(&t, 64);
+    gen_pitch_toggle(&t, 67);
+    t.flags = GEN_FLAG_MONO;
+    t.pulses = 2;       /* x . . . . . . . x . . . . . . . */
+    gen_state_reset(&st);
+    uint8_t got[4];
+    int k = 0;
+    for(uint32_t tick = 0; tick < 4 * 16 * 24 && k < 4; tick += 24)
+      if( gen_tick(&t, &st, tick, ev, GEN_MAX_PITCHES) == 1 )
+        got[k++] = ev[0].note;
+    CHECK_EQ(k, 4);
+    CHECK_EQ(got[0], 60); CHECK_EQ(got[1], 64); CHECK_EQ(got[2], 67); CHECK_EQ(got[3], 60);
+  }
+
+  CHECK(strcmp(gen_style_name(GEN_STYLE_CLIMB_UD), "ClmUD") == 0);
+  CHECK(strcmp(gen_style_name(GEN_STYLE_COUNT), "?") == 0);
+
+  /* sanitize */
+  t.style = 77; t.flags = 0xff; t.voicing = -100;
+  gen_track_sanitize(&t);
+  CHECK_EQ(t.style, GEN_STYLE_FIXED);
+  CHECK_EQ(t.flags, GEN_FLAG_MONO | GEN_FLAG_DOWN);
+  CHECK_EQ(t.voicing, -GEN_VOICING_MAX);
+}
+
 static void test_harmony(void)
 {
   gen_track_t t, before;
@@ -527,6 +715,7 @@ int main(void)
   test_scales();
   test_pitch_menu();
   test_harmony();
+  test_styles();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
