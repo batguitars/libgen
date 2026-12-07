@@ -305,6 +305,9 @@ static void test_storage(void)
   t.rep_free_div = 299;
   t.ramp = -9;
   t.pace = 33;
+  t.phrase = GEN_PHRASE_SINE;
+  t.range = -7;
+  t.phrase_bars = 13;
   t.add_mask = 0x8000000000000001ull;
   t.del_mask = 0x0123456789abcdefull & ((1ull << 48) - 1);
 
@@ -348,6 +351,9 @@ static void test_storage(void)
   CHECK_EQ(u.rep_free_div, GEN_FREE_DIV_MAX);
   CHECK_EQ(u.ramp, -1);
   CHECK_EQ(u.pace, -1);
+  CHECK_EQ(u.phrase, GEN_PHRASE_CAD1);
+  CHECK_EQ(u.range, -1);
+  CHECK_EQ(u.phrase_bars, GEN_PHRASE_BARS_MAX);
   CHECK_EQ(u.voicing, -1);
 
   /* version 2 block: voicing/style get their defaults */
@@ -381,6 +387,19 @@ static void test_storage(void)
     CHECK_EQ(u.rep_division, GEN_DIV_1_32);
     buf[0] = 4;
     CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V3), -1);
+
+    /* version 4 block: phrase gets its defaults */
+    v.range = 5;
+    v.phrase = GEN_PHRASE_TRI;
+    gen_track_pack(&v, buf, sizeof(buf));
+    buf[0] = 4;
+    CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V4), 0);
+    CHECK_EQ(u.repeats, 5);
+    CHECK_EQ(u.range, 0);
+    CHECK_EQ(u.phrase, GEN_PHRASE_CAD1);
+    CHECK_EQ(u.phrase_bars, 4);
+    buf[0] = 5;
+    CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V4), -1);
   }
 
   /* version 1 block (27 bytes): note becomes the pitch menu */
@@ -884,6 +903,111 @@ static void test_repeater(void)
   CHECK_EQ(gen_repeat_ticks(&t), GEN_REPEAT_MIN_TICKS);
 }
 
+static void test_phrase(void)
+{
+  gen_track_t t;
+  int i;
+  gen_track_init(&t);
+
+  /* shapes: all start at 0 (cadence 4 at the top) and stay in 0..256 */
+  for(uint8_t ph = 0; ph < GEN_PHRASE_COUNT; ++ph) {
+    int lo = 999, hi = -999;
+    for(uint32_t pos = 0; pos < GEN_PHRASE_RES; pos += 7) {
+      int v = gen_phrase_shape(ph, pos);
+      if( v < lo ) lo = v;
+      if( v > hi ) hi = v;
+    }
+    CHECK(lo >= 0 && hi <= 256);
+    CHECK(hi - lo >= 200);
+    CHECK(strlen(gen_phrase_name(ph)) <= 5);
+    if( ph != GEN_PHRASE_CAD4 )
+      CHECK_EQ(gen_phrase_shape(ph, 0), 0);
+  }
+  CHECK_EQ(gen_phrase_shape(GEN_PHRASE_CAD4, 0), 256);
+  CHECK_EQ(gen_phrase_shape(GEN_PHRASE_SAW, GEN_PHRASE_RES / 2), 128);
+  CHECK_EQ(gen_phrase_shape(GEN_PHRASE_TRI, GEN_PHRASE_RES / 2), 256);
+  CHECK_EQ(gen_phrase_shape(GEN_PHRASE_TRI, GEN_PHRASE_RES / 4), 128);
+  CHECK_EQ(gen_phrase_shape(GEN_PHRASE_SINE, GEN_PHRASE_RES / 2), 256);
+  CHECK_EQ(gen_phrase_shape(GEN_PHRASE_SINE, GEN_PHRASE_RES / 4), 128);
+  CHECK(gen_phrase_shape(GEN_PHRASE_SINE, GEN_PHRASE_RES / 8) < 64);
+  CHECK_EQ(gen_phrase_shape(GEN_PHRASE_PULSE, GEN_PHRASE_RES / 2 - 1), 0);
+  CHECK_EQ(gen_phrase_shape(GEN_PHRASE_PULSE, GEN_PHRASE_RES / 2), 256);
+  CHECK_EQ(gen_phrase_shape(GEN_PHRASE_SINE, GEN_PHRASE_RES), 0); /* wraps */
+  CHECK(strcmp(gen_phrase_name(GEN_PHRASE_COUNT), "?") == 0);
+
+  /* position: 4 bars of 384 ticks */
+  CHECK_EQ(gen_phrase_pos(&t, 0), 0);
+  CHECK_EQ(gen_phrase_pos(&t, 384), GEN_PHRASE_RES / 4);
+  CHECK_EQ(gen_phrase_pos(&t, 4 * 384), 0);
+  t.phrase_bars = 1;
+  CHECK_EQ(gen_phrase_pos(&t, 192), GEN_PHRASE_RES / 2);
+  t.phrase_bars = 64;
+  CHECK_EQ(gen_phrase_pos(&t, 32 * 384), GEN_PHRASE_RES / 2);
+  t.phrase_bars = 4;
+
+  /* cadence 1 with range 4: I iii V I per bar */
+  CHECK_EQ(gen_phrase_offset(&t, 0), 0);      /* range 0: off */
+  t.range = 4;
+  {
+    static const int off[4] = { 0, 2, 4, 0 };
+    for(i = 0; i < 4; ++i)
+      CHECK_EQ(gen_phrase_offset(&t, (uint32_t)(i * 384 + 100)), off[i]);
+  }
+  t.range = -4;
+  CHECK_EQ(gen_phrase_offset(&t, 2 * 384), -4);
+  t.range = 3;
+  CHECK_EQ(gen_phrase_offset(&t, 384), 2);    /* 1.5 rounds away from 0 */
+  t.range = -3;
+  CHECK_EQ(gen_phrase_offset(&t, 384), -2);
+
+  /* notes: C major triad, cadence 2 with range 4: I IV V IV I */
+  gen_track_init(&t);
+  gen_pitch_toggle(&t, 64);
+  gen_pitch_toggle(&t, 67);
+  t.scale = GEN_SCALE_MAJOR;
+  t.phrase = GEN_PHRASE_CAD2;
+  t.range = 4;
+  {
+    static const uint32_t at[5] = { 0, 384, 2 * 384, 3 * 384, 3 * 384 + 192 };
+    static const char *chord[5] = { "60 64 67", "65 69 72", "67 71 74", "65 69 72", "60 64 67" };
+    for(i = 0; i < 5; ++i) {
+      uint8_t notes[GEN_MAX_PITCHES];
+      char str[64];
+      int n = gen_pulse_notes_at(&t, 0, at[i], notes), len = 0;
+      str[0] = 0;
+      for(int j = 0; j < n; ++j)
+        len += snprintf(str + len, sizeof(str) - (size_t)len, j ? " %d" : "%d", notes[j]);
+      ++checks;
+      if( strcmp(str, chord[i]) != 0 ) {
+        ++failures;
+        printf("%s:%d: cadence 2 at %u: \"%s\", expected \"%s\"\n", __FILE__, __LINE__, (unsigned)at[i], str, chord[i]);
+      }
+    }
+  }
+
+  /* playback: a pulse on every bar plays the progression */
+  {
+    gen_state_t st;
+    rec_t r[64];
+    t.steps = 16;
+    t.pulses = 1;
+    gen_state_reset(&st);
+    int n = record(&t, &st, 0, 4 * 384, r, 64);
+    CHECK_EQ(n, 12);
+    CHECK_EQ(r[0].note, 60);
+    CHECK_EQ(r[3].note, 65);
+    CHECK_EQ(r[6].note, 67);
+    CHECK_EQ(r[9].note, 65);
+  }
+
+  /* sanitize */
+  t.phrase = 99; t.range = 100; t.phrase_bars = 0;
+  gen_track_sanitize(&t);
+  CHECK_EQ(t.phrase, GEN_PHRASE_CAD1);
+  CHECK_EQ(t.range, GEN_RANGE_MAX);
+  CHECK_EQ(t.phrase_bars, 1);
+}
+
 static void test_harmony(void)
 {
   gen_track_t t, before;
@@ -946,6 +1070,7 @@ int main(void)
   test_harmony();
   test_styles();
   test_repeater();
+  test_phrase();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

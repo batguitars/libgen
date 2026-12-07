@@ -23,7 +23,10 @@ plan.
 - G5 note repeater: 0-48 or infinite repeats, time (division or free),
   velocity ramp, pace (accelerate/decelerate), choke or tail (up to 4
   chains), stop, preview. Storage version 4.
-- Next: range/phrase, groove, cycles, random.
+- G3 range/phrase: 4 cadence shapes (own design) and Saw/Tri/Sine/Pulse
+  over 1-64 bars, range +/-24 scale steps added to the transpose.
+  Storage version 5.
+- Next: groove (accent, timing, delay, probability), cycles, random.
 
 ## Usage
 
