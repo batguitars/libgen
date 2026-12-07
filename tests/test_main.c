@@ -300,6 +300,11 @@ static void test_storage(void)
   t.style = GEN_STYLE_CLIMB_UD;
   t.flags = GEN_FLAG_MONO | GEN_FLAG_DOWN;
   t.voicing = -5;
+  t.repeats = 17;
+  t.rep_division = GEN_DIV_FREE;
+  t.rep_free_div = 299;
+  t.ramp = -9;
+  t.pace = 33;
   t.add_mask = 0x8000000000000001ull;
   t.del_mask = 0x0123456789abcdefull & ((1ull << 48) - 1);
 
@@ -337,7 +342,12 @@ static void test_storage(void)
   CHECK_EQ(u.transpose, -1);
   CHECK_EQ(u.harmony_next, 0);
   CHECK_EQ(u.style, GEN_STYLE_FIXED);
-  CHECK_EQ(u.flags, GEN_FLAG_MONO | GEN_FLAG_DOWN);
+  CHECK_EQ(u.flags, GEN_FLAG_MONO | GEN_FLAG_DOWN | GEN_FLAG_TAIL);
+  CHECK_EQ(u.repeats, GEN_REPEATS_INF);
+  CHECK_EQ(u.rep_division, GEN_DIV_1_32);
+  CHECK_EQ(u.rep_free_div, GEN_FREE_DIV_MAX);
+  CHECK_EQ(u.ramp, -1);
+  CHECK_EQ(u.pace, -1);
   CHECK_EQ(u.voicing, -1);
 
   /* version 2 block: voicing/style get their defaults */
@@ -357,6 +367,20 @@ static void test_storage(void)
     CHECK_EQ(u.voicing, 0);
     buf[0] = 3;
     CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V2), -1); /* v3 needs 45 bytes */
+
+    /* version 3 block: repeater gets its defaults */
+    v.repeats = 5;
+    v.ramp = 10;
+    gen_track_pack(&v, buf, sizeof(buf));
+    buf[0] = 3;
+    CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V3), 0);
+    CHECK_EQ(u.style, GEN_STYLE_RAMP);
+    CHECK_EQ(u.voicing, 3);
+    CHECK_EQ(u.repeats, 0);
+    CHECK_EQ(u.ramp, 0);
+    CHECK_EQ(u.rep_division, GEN_DIV_1_32);
+    buf[0] = 4;
+    CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V3), -1);
   }
 
   /* version 1 block (27 bytes): note becomes the pitch menu */
@@ -651,8 +675,213 @@ static void test_styles(void)
   t.style = 77; t.flags = 0xff; t.voicing = -100;
   gen_track_sanitize(&t);
   CHECK_EQ(t.style, GEN_STYLE_FIXED);
-  CHECK_EQ(t.flags, GEN_FLAG_MONO | GEN_FLAG_DOWN);
+  CHECK_EQ(t.flags, GEN_FLAG_MONO | GEN_FLAG_DOWN | GEN_FLAG_TAIL);
   CHECK_EQ(t.voicing, -GEN_VOICING_MAX);
+}
+
+/* runs a track for 'ticks' ticks and records the note-ons */
+typedef struct { uint32_t tick; uint8_t note, velocity; uint16_t length; } rec_t;
+
+static int record(const gen_track_t *t, gen_state_t *st, uint32_t from, uint32_t ticks,
+                  rec_t *rec, int max)
+{
+  gen_event_t ev[32];
+  int n = 0;
+  for(uint32_t tick = from; tick < from + ticks; ++tick) {
+    int k = gen_tick(t, st, tick, ev, 32);
+    for(int i = 0; i < k && n < max; ++i) {
+      rec[n].tick = tick;
+      rec[n].note = ev[i].note;
+      rec[n].velocity = ev[i].velocity;
+      rec[n].length = ev[i].length;
+      ++n;
+    }
+  }
+  return n;
+}
+
+static void test_repeater(void)
+{
+  gen_track_t t;
+  gen_state_t st;
+  rec_t r[256];
+  int n, i;
+
+  /* 1 pulse per bar (16 steps of 1/16 = 384 ticks), 3 repeats at 1/32 */
+  gen_track_init(&t);
+  t.pulses = 1;
+  t.repeats = 3;
+  CHECK_EQ(gen_repeat_ticks(&t), 12);
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 4);
+  for(i = 0; i < 4 && i < n; ++i) {
+    CHECK_EQ(r[i].tick, 12u * (unsigned)i);
+    CHECK_EQ(r[i].velocity, 100);
+    CHECK_EQ(r[i].note, 60);
+    CHECK_EQ(r[i].length, 12); /* sustain 50 % of the repeat interval */
+  }
+  CHECK_EQ(gen_repeats_active(&st), 0);
+
+  /* no repeats: gate relative to the division as before */
+  t.repeats = 0;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 1);
+  CHECK_EQ(r[0].length, 24);
+
+  /* velocity ramp: up to 127 and staying there, down to silence */
+  t.repeats = 6;
+  t.velocity = 29;
+  t.ramp = 20;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 7);
+  {
+    static const int vel[7] = { 29, 49, 69, 89, 109, 127, 127 };
+    for(i = 0; i < 7 && i < n; ++i)
+      CHECK_EQ(r[i].velocity, vel[i]);
+  }
+  t.velocity = 50;
+  t.ramp = -20;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 3);      /* 50 30 10, then 0 and below are silent */
+  CHECK_EQ(r[2].velocity, 10);
+  CHECK_EQ(r[2].tick, 24);
+
+  /* pace: intervals grow by x1.5 (deceleration) or shrink by x0.5 */
+  t.velocity = 100;
+  t.ramp = 0;
+  t.repeats = 4;
+  t.rep_division = GEN_DIV_1_16; /* 24 ticks */
+  t.pace = 100;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 5);
+  {
+    static const uint32_t at[5] = { 0, 24, 24+36, 24+36+54, 24+36+54+81 };
+    for(i = 0; i < 5 && i < n; ++i)
+      CHECK_EQ(r[i].tick, at[i]);
+  }
+  t.pace = -100;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 5);
+  {
+    static const uint32_t at[5] = { 0, 24, 24+12, 24+12+6, 24+12+6+3 };
+    for(i = 0; i < 5 && i < n; ++i)
+      CHECK_EQ(r[i].tick, at[i]);
+  }
+  /* small pace values still change the timing (fixed point interval) */
+  t.pace = 10;
+  t.repeats = 8;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 9);
+  CHECK(r[8].tick - r[7].tick > 24);
+  t.pace = 0;
+
+  /* infinite repeats until the next pulse; choke cuts them */
+  t.pulses = 2;          /* pulses on steps 0 and 8 (tick 0 and 192) */
+  t.repeats = GEN_REPEATS_INF;
+  t.rep_division = GEN_DIV_1_32;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 32);       /* one note every 12 ticks */
+  for(i = 0; i < n; ++i)
+    CHECK_EQ(r[i].tick, 12u * (unsigned)i);
+  CHECK_EQ(gen_repeats_active(&st), 1);
+  gen_repeats_stop(&st);
+  CHECK_EQ(gen_repeats_active(&st), 0);
+
+  /* choke vs tail: repeats at 1/16 * 3 = 72 ticks, 12 repeats each,
+   * pulses every 192 ticks */
+  t.rep_division = GEN_DIV_FREE;
+  t.rep_free_div = 72;
+  t.repeats = 12;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  /* choke: pulse 0, repeats 72, 144; pulse 192, repeats 264, 336 */
+  CHECK_EQ(n, 6);
+  t.flags = GEN_FLAG_TAIL;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  /* tail: the first chain goes on: 0 72 144 192 216 264 288 336 360 */
+  CHECK_EQ(n, 9);
+  CHECK_EQ(gen_repeats_active(&st), 2);
+  /* more chains than slots: the oldest is replaced */
+  n = record(&t, &st, 384, 3 * 384, r, 256);
+  CHECK(gen_repeats_active(&st) <= GEN_MAX_TAILS);
+
+  /* reducing the repeats ends running chains */
+  t.repeats = 1;
+  n = record(&t, &st, 4 * 384, 150, r, 256); /* every chain was due once */
+  for(i = 0; i < GEN_MAX_TAILS; ++i)
+    CHECK(!st.rep[i].active || st.rep[i].done < 1);
+
+  /* style through the repeats: choke advances it, tail repeats the pulse */
+  gen_track_init(&t);
+  gen_pitch_toggle(&t, 64);
+  gen_pitch_toggle(&t, 67);
+  t.flags = GEN_FLAG_MONO;
+  t.pulses = 1;
+  t.repeats = 2;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 3);
+  CHECK_EQ(r[0].note, 60); CHECK_EQ(r[1].note, 64); CHECK_EQ(r[2].note, 67);
+  t.flags = GEN_FLAG_MONO | GEN_FLAG_TAIL;
+  gen_state_reset(&st);
+  n = record(&t, &st, 0, 384, r, 256);
+  CHECK_EQ(n, 3);
+  CHECK_EQ(r[0].note, 60); CHECK_EQ(r[1].note, 60); CHECK_EQ(r[2].note, 60);
+  n = record(&t, &st, 384, 384, r, 256);
+  CHECK_EQ(r[0].note, 64); CHECK_EQ(r[2].note, 64);
+
+  /* max_events limits the output */
+  gen_track_init(&t);
+  gen_pitch_toggle(&t, 64);
+  t.pulses = 16;
+  t.repeats = 1;
+  gen_state_reset(&st);
+  {
+    gen_event_t ev[4];
+    CHECK_EQ(gen_tick(&t, &st, 0, ev, 1), 1);
+    CHECK_EQ(gen_tick(&t, &st, 12, ev, 4), 2);
+    CHECK_EQ(gen_tick(&t, &st, 24, ev, 0), 0);
+  }
+
+  /* preview matches the playback */
+  {
+    uint32_t off[8];
+    uint8_t vel[8];
+    gen_track_init(&t);
+    t.pulses = 1;
+    t.repeats = 5;
+    t.rep_division = GEN_DIV_1_16;
+    t.pace = 100;
+    t.velocity = 40;
+    t.ramp = -15;
+    CHECK_EQ(gen_repeat_preview(&t, off, vel, 8), 5);
+    CHECK_EQ(off[0], 24); CHECK_EQ(off[1], 60); CHECK_EQ(off[2], 114);
+    CHECK_EQ(vel[0], 25); CHECK_EQ(vel[1], 10); CHECK_EQ(vel[2], 0);
+    gen_state_reset(&st);
+    n = record(&t, &st, 0, 384, r, 256);
+    CHECK_EQ(n, 3); /* pulse + 2 audible repeats */
+    CHECK_EQ(r[1].tick, off[0]);
+    CHECK_EQ(r[2].tick, off[1]);
+    CHECK_EQ(gen_repeat_preview(&t, off, vel, 3), 3);
+    t.repeats = GEN_REPEATS_INF;
+    CHECK_EQ(gen_repeat_preview(&t, off, vel, 8), 8);
+    t.repeats = 0;
+    CHECK_EQ(gen_repeat_preview(&t, off, vel, 8), 0);
+  }
+
+  /* repeats on a free division shorter than the minimum */
+  t.rep_division = GEN_DIV_FREE;
+  t.rep_free_div = 1;
+  CHECK_EQ(gen_repeat_ticks(&t), GEN_REPEAT_MIN_TICKS);
 }
 
 static void test_harmony(void)
@@ -716,6 +945,7 @@ int main(void)
   test_pitch_menu();
   test_harmony();
   test_styles();
+  test_repeater();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

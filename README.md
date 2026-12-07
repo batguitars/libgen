@@ -20,7 +20,10 @@ plan.
 - G3 voicing/style: voicing +/-16 inversion steps, styles Fixed, Ramp,
   Climb, Ramp up/down, Climb up/down, each poly (chord) or mono (arpeggio,
   up or down). Storage version 3.
-- Next: note repeater, range/phrase.
+- G5 note repeater: 0-48 or infinite repeats, time (division or free),
+  velocity ramp, pace (accelerate/decelerate), choke or tail (up to 4
+  chains), stop, preview. Storage version 4.
+- Next: range/phrase, groove, cycles, random.
 
 ## Usage
 
