@@ -47,8 +47,11 @@ plan.
   timing) per rate division. The note targets (velocity, pitch, sustain,
   range, accent, timing) change the repeats of a pulse as well.
   gen_tick_full(); gen_random_t has only bytes.
-  Timing only moves notes later (no extra lookahead). Not yet: channel,
-  probability reload, length/random start.
+  Timing only moves notes later (no extra lookahead). Lane lock
+  (GEN_LANE_LOCK in gen_lane_t.target, gen_random_set_lock()): the lane
+  keeps its values, no evolution and no new values from
+  gen_random_reseed(); the other lanes evolve as without the lock. Not
+  yet: channel. Probability reload is a host action (a new prob_phase).
 - G7 per-step locks and retrigger: up to 64 locked values shared by all
   steps (velocity, sustain, scale, root, transpose, style, flags,
   voicing, repeats, repeat time, ramp, pace, range, accent, probability
@@ -69,9 +72,21 @@ plan.
   knob. gen_cc_t has only bytes.
   FX tracks: gen_fx_menu() makes the pitch menu from held notes (sorted,
   unique, max. 8); gen_fx_note() is a small note stack with hold for
-  hosts without one. Not: per-step CC locks, pass-through without
-  pulses.
-- Next: integration into the PER|FORMER.
+  hosts without one. Not: pass-through without pulses.
+- Length and random start (storage version 8): gen_track_t.length (Off,
+  1/16-1/2 bar, 1-64 bars, gen_length_ticks()/gen_length_name()) restarts
+  the track after that time, also in the middle of its steps; each restart
+  is a loop (the next cycle plays). gen_jump(): the next step is a random
+  one, the length counts from there, the repeats stop. Not a parameter ID:
+  the same in all cycles and steps.
+- CC step locks: gen_locks_t.kind (was reserved, 0 = parameter locks)
+  GEN_LOCKS_CC holds knob values per step instead (gen_cc_lock_set/get/
+  unset()); the steps and division of a gen_track_t clock the steps
+  (gen_cc_step()). gen_cc_tick_at(), gen_cc_output_at() and
+  gen_cc_touch_at() play them: a locked knob sends the locked value on its
+  step (its lane moves around it), then its own value again. A pool takes
+  new entries of the other kind only when it is empty.
+- Used by the MIDIbox SEQ V4+ and the PER|FORMER (vendored copies).
 
 ## Usage
 
@@ -94,7 +109,17 @@ int n = gen_tick(&track, &state, tick, ev, 8);
 ```
 make test   # host tests with ASan/UBSan
 make arm    # compile check for Cortex-M4
+make bench  # worst-case playback time per tick (host, -O2)
 ```
+
+`make bench` plays 16 tracks with everything on (1/64 steps, all pulses,
+8-note chords, infinite tail repeats at 1/64, groove, timing, delay,
+probability, 16 cycles, locks on all steps, all random lanes with slew and
+evolution) for 64 bars. Each tick is timed 5 times from the same state
+(the fastest counts: host scheduling only makes runs slower). On the
+development machine (ARM64 VM): 2.8 us per tick for all 16 tracks on
+average, 12-18 us at worst; the first tick (catching up the lookahead)
+about 65 us.
 
 ## Licence
 

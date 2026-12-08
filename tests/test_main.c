@@ -1949,7 +1949,7 @@ static void test_kind_storage(void)
   u.kind = GEN_KIND_CC;
   CHECK(!gen_track_equal(&t, &u));
   CHECK_EQ(gen_track_pack(&t, buf, sizeof(buf)), GEN_PACKED_SIZE);
-  CHECK_EQ(buf[0], 7);
+  CHECK_EQ(buf[0], GEN_PACK_VERSION);
   CHECK_EQ(gen_track_unpack(&u, buf, sizeof(buf)), 0);
   CHECK(gen_track_equal(&t, &u));
   /* version 6 blocks: note tracks */
@@ -2317,6 +2317,368 @@ static void test_random_repeats(void)
   }
 }
 
+
+/* steps played on the step ticks from 'from' to 'to' (pos after each step
+ * tick), and the loops at the end */
+static int step_trace(const gen_track_t *t, const gen_cycles_t *c, gen_state_t *s,
+                      uint32_t from, uint32_t to, int16_t *pos, int max)
+{
+  gen_event_t ev[32];
+  int n = 0;
+  uint32_t div = gen_division_ticks(t);
+  for(uint32_t tick = from; tick < to; ++tick) {
+    gen_tick_full(t, c, NULL, NULL, s, tick, ev, 32);
+    if( tick % div == 0 && n < max )
+      pos[n++] = s->pos;
+  }
+  return n;
+}
+
+static void test_length(void)
+{
+  gen_track_t t, u;
+  gen_state_t s;
+  gen_cycles_t c;
+  gen_event_t ev[32];
+  int16_t pos[64];
+  char name[6];
+  uint8_t buf[GEN_PACKED_SIZE];
+  int i, n;
+
+  CHECK_EQ(gen_length_ticks(GEN_LENGTH_OFF), 0);
+  CHECK_EQ(gen_length_ticks(1), GEN_PPQN / 4);
+  CHECK_EQ(gen_length_ticks(2), GEN_PPQN / 2);
+  CHECK_EQ(gen_length_ticks(3), GEN_PPQN);
+  CHECK_EQ(gen_length_ticks(4), 2 * GEN_PPQN);
+  CHECK_EQ(gen_length_ticks(5), 4 * GEN_PPQN);
+  CHECK_EQ(gen_length_ticks(GEN_LENGTH_MAX), 64 * 4 * GEN_PPQN);
+  CHECK_EQ(gen_length_ticks(GEN_LENGTH_MAX + 1), 0);
+  gen_length_name(0, name);
+  CHECK(strcmp(name, "Off") == 0);
+  gen_length_name(1, name);
+  CHECK(strcmp(name, "1/16") == 0);
+  gen_length_name(4, name);
+  CHECK(strcmp(name, "1/2") == 0);
+  gen_length_name(5, name);
+  CHECK(strcmp(name, "1") == 0);
+  gen_length_name(GEN_LENGTH_MAX, name);
+  CHECK(strcmp(name, "64") == 0);
+
+  /* 16 steps of 1/16, length 1/4 bar: steps 0-3 again and again, each
+   * restart is a loop */
+  t = make(16, 16);
+  t.length = 3;
+  gen_state_reset(&s);
+  n = step_trace(&t, NULL, &s, 0, 4 * GEN_PPQN, pos, 64);
+  CHECK_EQ(n, 16);
+  for(i = 0; i < n; ++i)
+    CHECK_EQ(pos[i], i % 4);
+  CHECK_EQ(s.loops, 3);
+
+  /* off: all 16 steps */
+  t.length = GEN_LENGTH_OFF;
+  gen_state_reset(&s);
+  n = step_trace(&t, NULL, &s, 0, 4 * GEN_PPQN, pos, 64);
+  for(i = 0; i < n; ++i)
+    CHECK_EQ(pos[i], i);
+
+  /* longer than the steps: the steps loop, the length restarts them */
+  t = make(3, 3);
+  t.length = 3; /* 4 steps of 1/16 */
+  gen_state_reset(&s);
+  n = step_trace(&t, NULL, &s, 0, 2 * GEN_PPQN, pos, 64);
+  {
+    static const int16_t expect[8] = { 0, 1, 2, 0, 0, 1, 2, 0 };
+    CHECK_EQ(n, 8);
+    for(i = 0; i < n; ++i)
+      CHECK_EQ(pos[i], expect[i]);
+  }
+
+  /* shorter than a step (1/16 bar, steps of 1/8): step 0 on each step */
+  t = make(8, 8);
+  t.division = GEN_DIV_1_8;
+  t.length = 1;
+  gen_state_reset(&s);
+  n = step_trace(&t, NULL, &s, 0, 4 * GEN_PPQN, pos, 64);
+  CHECK_EQ(n, 8);
+  for(i = 0; i < n; ++i)
+    CHECK_EQ(pos[i], 0);
+
+  /* each restart plays the next cycle */
+  t = make(16, 16);
+  t.length = 3;
+  gen_cycles_init(&c);
+  c.num_cycles = 2;
+  CHECK_EQ(gen_cycle_set(&c, 1, GEN_P_VELOCITY, 30), 0);
+  gen_state_reset(&s);
+  for(uint32_t tick = 0; tick < 4 * GEN_PPQN; ++tick) {
+    n = gen_tick_full(&t, &c, NULL, NULL, &s, tick, ev, 32);
+    for(i = 0; i < n; ++i)
+      CHECK_EQ(ev[i].velocity, ((tick / GEN_PPQN) % 2) ? 30 : 100);
+  }
+
+  /* storage, equal, sanitize */
+  t = make(16, 5);
+  t.length = 17;
+  u = t;
+  u.length = 18;
+  CHECK(!gen_track_equal(&t, &u));
+  CHECK_EQ(gen_track_pack(&t, buf, sizeof(buf)), GEN_PACKED_SIZE);
+  CHECK_EQ(gen_track_unpack(&u, buf, sizeof(buf)), 0);
+  CHECK_EQ(u.length, 17);
+  buf[0] = 7; /* older blocks: off */
+  CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V7), 0);
+  CHECK_EQ(u.length, GEN_LENGTH_OFF);
+  buf[0] = 8;
+  CHECK_EQ(gen_track_unpack(&u, buf, GEN_PACKED_SIZE_V7), -1);
+  t.length = GEN_LENGTH_MAX + 1;
+  gen_track_sanitize(&t);
+  CHECK_EQ(t.length, GEN_LENGTH_OFF);
+}
+
+static void test_jump(void)
+{
+  gen_track_t t;
+  gen_state_t s, s2;
+  gen_event_t ev[32];
+  int16_t pos[64];
+  int i, n, seen = 0, differs = 0;
+  uint32_t seed;
+
+  /* the next step is a random one; the same seed gives the same step */
+  t = make(16, 16);
+  for(seed = 1; seed <= 64; ++seed) {
+    gen_state_reset(&s);
+    step_trace(&t, NULL, &s, 0, 50, pos, 64); /* steps 0, 1, 2 */
+    s2 = s;
+    gen_jump(&t, &s, seed);
+    gen_jump(&t, &s2, seed);
+    step_trace(&t, NULL, &s, 50, 73, pos, 64);
+    step_trace(&t, NULL, &s2, 50, 73, pos + 1, 63);
+    CHECK_EQ(pos[0], pos[1]);
+    CHECK(pos[0] >= 0 && pos[0] < 16);
+    seen |= 1 << pos[0];
+    differs += pos[0] != 3;
+    /* then on from there */
+    step_trace(&t, NULL, &s, 73, 97, pos + 2, 62);
+    CHECK_EQ(pos[2], (pos[0] + 1) % 16);
+  }
+  CHECK(differs > 40);
+  CHECK(seen > 0x1000);
+
+  /* the length counts from the step the jump plays on */
+  t.length = 3; /* 4 steps */
+  gen_state_reset(&s);
+  step_trace(&t, NULL, &s, 0, 50, pos, 64);
+  gen_jump(&t, &s, 7);
+  n = step_trace(&t, NULL, &s, 50, 50 + 8 * 24, pos, 64);
+  CHECK_EQ(n, 8);
+  for(i = 1; i < 4; ++i)
+    CHECK_EQ(pos[i], (pos[0] + i) % 16);
+  for(i = 4; i < 8; ++i)
+    CHECK_EQ(pos[i], i - 4);
+
+  /* repeats stop */
+  t = make(4, 1);
+  t.division = GEN_DIV_1_4;
+  t.repeats = GEN_REPEATS_INF;
+  gen_state_reset(&s);
+  for(uint32_t tick = 0; tick < 10; ++tick)
+    gen_tick(&t, &s, tick, ev, 32);
+  CHECK(gen_repeats_active(&s));
+  gen_jump(&t, &s, 1);
+  CHECK(!gen_repeats_active(&s));
+}
+
+static void test_lane_lock(void)
+{
+  gen_track_t t;
+  gen_random_t r, r2;
+  gen_state_t s, s2;
+  gen_event_t ev[32];
+  uint8_t pitch[GEN_LANE_STEPS];
+  int i, changed = 0;
+
+  t = make(16, 16);
+  gen_random_init(&r);
+  r.evolution = 100;
+  gen_random_set_amount(&r, GEN_R_PITCH, 50);
+  gen_random_set_amount(&r, GEN_R_VELOCITY, 50);
+  r2 = r;
+  CHECK(!gen_random_locked(&r, GEN_R_PITCH));
+  gen_random_set_lock(&r, GEN_R_PITCH, 1);
+  CHECK(gen_random_locked(&r, GEN_R_PITCH));
+  CHECK(!gen_random_locked(&r, GEN_R_VELOCITY));
+  CHECK(!gen_random_locked(&r, GEN_R_COUNT));
+  memcpy(pitch, r.lane[GEN_R_PITCH].value, sizeof(pitch));
+
+  gen_state_reset(&s);
+  gen_state_reset(&s2);
+  for(uint32_t tick = 0; tick < 64 * GEN_PPQN; ++tick) {
+    gen_tick_full(&t, NULL, &r, NULL, &s, tick, ev, 32);
+    gen_tick_full(&t, NULL, &r2, NULL, &s2, tick, ev, 32);
+  }
+  /* the locked lane kept its values, the others evolve as without the lock */
+  CHECK(memcmp(pitch, r.lane[GEN_R_PITCH].value, sizeof(pitch)) == 0);
+  CHECK(memcmp(pitch, r2.lane[GEN_R_PITCH].value, sizeof(pitch)) != 0);
+  CHECK(memcmp(r.lane[GEN_R_VELOCITY].value, r2.lane[GEN_R_VELOCITY].value, GEN_LANE_STEPS) == 0);
+  for(i = 0; i < GEN_LANE_STEPS; ++i)
+    changed += r.lane[GEN_R_VELOCITY].value[i] != r2.lane[GEN_R_STEPS].value[i];
+  CHECK(changed > 0);
+
+  /* new values: not for the locked lane; sanitize keeps the lock */
+  gen_random_reseed(&r, 0x5555);
+  CHECK(memcmp(pitch, r.lane[GEN_R_PITCH].value, sizeof(pitch)) == 0);
+  gen_random_reseed(&r2, 0x5555);
+  CHECK(memcmp(r.lane[GEN_R_VELOCITY].value, r2.lane[GEN_R_VELOCITY].value, GEN_LANE_STEPS) == 0);
+  gen_random_sanitize(&r);
+  CHECK(gen_random_locked(&r, GEN_R_PITCH));
+  CHECK_EQ(r.lane[GEN_R_PITCH].target & 0x7f, GEN_R_PITCH);
+  gen_random_set_lock(&r, GEN_R_PITCH, 0);
+  CHECK(!gen_random_locked(&r, GEN_R_PITCH));
+  CHECK_EQ(r.lane[GEN_R_PITCH].target, GEN_R_PITCH);
+  gen_random_reseed(&r, 0x5555);
+  CHECK(memcmp(r.lane[GEN_R_PITCH].value, r2.lane[GEN_R_PITCH].value, GEN_LANE_STEPS) == 0);
+
+  /* CC lanes keep the lock bit as well */
+  {
+    gen_cc_t c;
+    uint8_t v[GEN_LANE_STEPS];
+    gen_cc_init(&c);
+    c.knob[3].lane.target |= GEN_LANE_LOCK;
+    memcpy(v, c.knob[3].lane.value, sizeof(v));
+    gen_cc_reseed(&c, 0x7777);
+    gen_cc_sanitize(&c);
+    CHECK(c.knob[3].lane.target & GEN_LANE_LOCK);
+    CHECK(memcmp(v, c.knob[3].lane.value, sizeof(v)) == 0);
+    CHECK(memcmp(c.knob[4].lane.value, c.knob[3].lane.value, sizeof(v)) != 0);
+  }
+}
+
+static void test_cc_locks(void)
+{
+  gen_locks_t l;
+  gen_cc_t c;
+  gen_cc_state_t st;
+  gen_track_t t, out;
+  gen_cc_event_t ev[GEN_CC_KNOBS];
+  int value = -1, n;
+  uint32_t tick;
+
+  /* pool kinds */
+  gen_locks_init(&l);
+  CHECK_EQ(l.kind, GEN_LOCKS_PARAM);
+  CHECK_EQ(gen_lock_set(&l, 1, GEN_P_VELOCITY, 50), 0);
+  CHECK_EQ(gen_cc_lock_set(&l, 1, 0, 100), -3);
+  CHECK(!gen_cc_lock_get(&l, 1, GEN_P_VELOCITY, &value));
+  gen_lock_clear(&l, 1);
+  CHECK_EQ(gen_cc_lock_set(&l, 2, 0, 100), 0);
+  CHECK_EQ(l.kind, GEN_LOCKS_CC);
+  CHECK_EQ(gen_lock_set(&l, 1, GEN_P_VELOCITY, 50), -3);
+  CHECK(!gen_lock_get(&l, 2, 0, &value));
+  CHECK_EQ(gen_lock_count(&l, 2), 1);
+  t = make(4, 4);
+  CHECK_EQ(gen_lock_apply(&t, &l, 2, &out), 0);
+  CHECK(gen_track_equal(&t, &out));
+  out.velocity = 10;
+  CHECK_EQ(gen_lock_store(&l, 2, &t, &t, &out), -3);
+  CHECK_EQ(gen_lock_store(&l, 2, &t, &t, &t), 0);
+  CHECK(gen_cc_lock_get(&l, 2, 0, &value));
+  CHECK_EQ(value, 100);
+  CHECK_EQ(gen_cc_lock_set(&l, 2, 0, 200), 0);
+  CHECK(gen_cc_lock_get(&l, 2, 0, &value));
+  CHECK_EQ(value, 127);
+  CHECK_EQ(gen_cc_lock_set(&l, 2, GEN_CC_KNOBS, 1), -1);
+  CHECK_EQ(gen_cc_lock_set(&l, GEN_MAX_STEPS, 0, 1), -1);
+  CHECK_EQ(gen_cc_lock_set(&l, 3, 5, 7), 0);
+  CHECK_EQ(gen_lock_copy(&l, 3, 9), 0);
+  CHECK(gen_cc_lock_get(&l, 9, 5, &value));
+  CHECK_EQ(value, 7);
+  gen_cc_lock_unset(&l, 9, 5);
+  CHECK(!gen_cc_lock_get(&l, 9, 5, &value));
+  gen_lock_clear(&l, 3);
+  CHECK_EQ(l.count, 1);
+
+  /* sanitize: bad entries go, the kind stays */
+  l.lock[1][0] = 4; l.lock[1][1] = GEN_CC_KNOBS; l.lock[1][2] = 1;
+  l.lock[2][0] = 5; l.lock[2][1] = 1; l.lock[2][2] = 0xff;
+  l.count = 3;
+  gen_locks_sanitize(&l);
+  CHECK_EQ(l.kind, GEN_LOCKS_CC);
+  CHECK_EQ(l.count, 2);
+  CHECK(gen_cc_lock_get(&l, 5, 1, &value));
+  CHECK_EQ(value, 127);
+  l.kind = 7; /* unknown: parameter locks */
+  gen_locks_sanitize(&l);
+  CHECK_EQ(l.kind, GEN_LOCKS_PARAM);
+
+  /* output: knob 1 is 100 on step 2 of 4 (1/16: ticks 48-71) */
+  gen_locks_init(&l);
+  CHECK_EQ(gen_cc_lock_set(&l, 2, 1, 100), 0);
+  gen_cc_init(&c);
+  t = make(4, 0);
+  CHECK_EQ(gen_cc_step(&t, 47), 1);
+  CHECK_EQ(gen_cc_step(&t, 48), 2);
+  CHECK_EQ(gen_cc_step(&t, 96), 0);
+  CHECK_EQ(gen_cc_output_at(&c, &t, &l, 1, 47), 64);
+  CHECK_EQ(gen_cc_output_at(&c, &t, &l, 1, 48), 100);
+  CHECK_EQ(gen_cc_output_at(&c, &t, &l, 1, 71), 100);
+  CHECK_EQ(gen_cc_output_at(&c, &t, &l, 1, 72), 64);
+  CHECK_EQ(gen_cc_output_at(&c, &t, &l, 0, 48), 64);
+  CHECK_EQ(gen_cc_output_at(&c, NULL, &l, 1, 48), 64);
+
+  /* tick: the locked value on the step, then the knob again */
+  gen_cc_state_reset(&st);
+  {
+    int sent100 = 0, sent64 = 0;
+    for(tick = 0; tick < 2 * GEN_PPQN; ++tick) {
+      n = gen_cc_tick_at(&c, &st, &t, &l, tick, ev, GEN_CC_KNOBS);
+      for(int i = 0; i < n; ++i) {
+        CHECK_EQ(ev[i].cc, GEN_CC_FIRST + 1);
+        if( ev[i].value == 100 ) {
+          CHECK_EQ(tick % 96, 48);
+          ++sent100;
+        } else {
+          CHECK_EQ(ev[i].value, 64);
+          CHECK_EQ(tick % 96, 72);
+          ++sent64;
+        }
+      }
+    }
+    CHECK_EQ(sent100, 2);
+    CHECK_EQ(sent64, 2);
+  }
+
+  /* with a lane: around the locked value */
+  gen_cc_init(&c);
+  c.knob[1].lane.amount = 50;
+  for(tick = 48; tick < 72; ++tick) {
+    int v = gen_cc_output_at(&c, &t, &l, 1, tick);
+    CHECK(v >= 100 - 16 && v <= 100 + 16);
+  }
+  /* touch: the locked value as well */
+  gen_cc_state_reset(&st);
+  CHECK_EQ(gen_cc_touch_at(&c, &st, &t, &l, 1, 50), gen_cc_output_at(&c, &t, &l, 1, 50));
+
+  /* note tracks ignore a CC pool */
+  {
+    gen_track_t nt = make(4, 4);
+    gen_state_t s1, s2;
+    gen_event_t e1[32], e2[32];
+    gen_locks_init(&l);
+    CHECK_EQ(gen_cc_lock_set(&l, 0, GEN_P_VELOCITY, 3), 0);
+    gen_state_reset(&s1);
+    gen_state_reset(&s2);
+    for(tick = 0; tick < 200; ++tick) {
+      int n1 = gen_tick_full(&nt, NULL, NULL, &l, &s1, tick, e1, 32);
+      int n2 = gen_tick_full(&nt, NULL, NULL, NULL, &s2, tick, e2, 32);
+      CHECK_EQ(n1, n2);
+      for(int i = 0; i < n1 && i < n2; ++i)
+        CHECK_EQ(e1[i].velocity, e2[i].velocity);
+    }
+  }
+}
+
 int main(void)
 {
   test_defaults();
@@ -2343,6 +2705,10 @@ int main(void)
   test_fx();
   test_num_pitches_grow();
   test_random_repeats();
+  test_length();
+  test_jump();
+  test_lane_lock();
+  test_cc_locks();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
