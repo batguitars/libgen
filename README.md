@@ -112,6 +112,9 @@ make arm    # compile check for Cortex-M4
 make bench  # worst-case playback time per tick (host, -O2)
 ```
 
+GitHub Actions runs `make test`, `make arm` and `make bench` on every push
+and pull request (.github/workflows/ci.yml).
+
 `make bench` plays 16 tracks with everything on (1/64 steps, all pulses,
 8-note chords, infinite tail repeats at 1/64, groove, timing, delay,
 probability, 16 cycles, locks on all steps, all random lanes with slew and
