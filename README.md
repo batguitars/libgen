@@ -44,7 +44,9 @@ plan.
   values while playing) and rate per track. Cycle lanes (steps, pulses,
   cycles skip/repeat, division, velocity, pitch, scale) move per loop,
   rate lanes (sustain, repeats, time, voicing/style, range, accent,
-  timing) per rate division. gen_tick_full(); gen_random_t has only bytes.
+  timing) per rate division. The note targets (velocity, pitch, sustain,
+  range, accent, timing) change the repeats of a pulse as well.
+  gen_tick_full(); gen_random_t has only bytes.
   Timing only moves notes later (no extra lookahead). Not yet: channel,
   probability reload, length/random start.
 - G7 per-step locks and retrigger: up to 64 locked values shared by all

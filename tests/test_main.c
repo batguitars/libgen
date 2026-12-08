@@ -2199,6 +2199,124 @@ static void test_harmony(void)
   CHECK_EQ(gen_harmony(&t, 0), 0);
 }
 
+/* raising the number of notes by ID gives the new slots real notes */
+static void test_num_pitches_grow(void)
+{
+  gen_track_t t, p;
+  uint8_t notes[GEN_MAX_PITCHES];
+  int i, n;
+
+  gen_track_init(&t);                         /* menu: 60 */
+  gen_param_set(&t, GEN_P_NUM_PITCHES, 3);
+  CHECK_EQ(t.num_pitches, 3);
+  CHECK_EQ(t.pitches[1], 72);                 /* an octave above the highest */
+  CHECK_EQ(t.pitches[2], 84);
+  p = t;
+  gen_track_sanitize(&p);
+  n = gen_pulse_notes(&p, 0, notes);
+  CHECK_EQ(n, 3);                             /* no C-1, nothing dropped */
+  for(i = 0; i < n; ++i)
+    CHECK(notes[i] != 0);
+
+  /* smaller, then larger again: the notes left in the slots come back */
+  t.pitches[1] = 64;
+  gen_param_set(&t, GEN_P_NUM_PITCHES, 1);
+  gen_param_set(&t, GEN_P_NUM_PITCHES, 2);
+  CHECK_EQ(t.pitches[1], 64);
+
+  /* near the top: an octave below the lowest */
+  gen_track_init(&t);
+  t.pitches[0] = 120;
+  gen_param_set(&t, GEN_P_NUM_PITCHES, 2);
+  CHECK_EQ(t.pitches[1], 108);
+
+  /* a slot with a duplicate of an earlier note gets a new note */
+  gen_track_init(&t);
+  t.pitches[1] = 60;
+  gen_param_set(&t, GEN_P_NUM_PITCHES, 2);
+  CHECK_EQ(t.pitches[1], 72);
+
+  /* all 8 notes distinct, also from a wide menu */
+  gen_track_init(&t);
+  t.num_pitches = 2; t.pitches[0] = 5; t.pitches[1] = 125;
+  gen_param_set(&t, GEN_P_NUM_PITCHES, GEN_MAX_PITCHES);
+  p = t;
+  gen_track_sanitize(&p);
+  CHECK_EQ(p.num_pitches, GEN_MAX_PITCHES);
+
+  /* a cycle storing a larger menu plays the stored notes */
+  {
+    gen_cycles_t c;
+    gen_track_t before, after, out;
+    gen_cycles_init(&c);
+    gen_track_init(&t);
+    before = t;
+    after = t;
+    gen_param_set(&after, GEN_P_NUM_PITCHES, 2);
+    gen_param_set(&after, GEN_P_PITCH0 + 1, 67);
+    CHECK_EQ(gen_cycle_store(&c, 1, &t, &before, &after), 0);
+    CHECK_EQ(gen_cycle_apply(&t, &c, 1, &out), 1);
+    CHECK_EQ(out.num_pitches, 2);
+    CHECK_EQ(out.pitches[0], 60);
+    CHECK_EQ(out.pitches[1], 67);
+  }
+}
+
+/* the per-note random lanes change the repeats like their pulse */
+static void test_random_repeats(void)
+{
+  gen_track_t t;
+  gen_random_t r;
+  gen_state_t s;
+  gen_event_t ev[32];
+  uint32_t tick;
+  int i, n, pulses = 0, mode;
+
+  for(mode = 0; mode < 2; ++mode) {           /* choke, tail */
+    gen_track_init(&t);
+    t.steps = 4; t.pulses = 1; t.division = GEN_DIV_1_4;
+    t.repeats = 3; t.rep_division = GEN_DIV_1_16;
+    if( mode )
+      t.flags |= GEN_FLAG_TAIL;
+    gen_random_init(&r);
+    gen_random_set_amount(&r, GEN_R_PITCH, -100);    /* all notes equally */
+    gen_random_set_amount(&r, GEN_R_VELOCITY, -100);
+    gen_state_reset(&s);
+    {
+      int pulse_note = -1, pulse_vel = -1;
+      for(tick = 0; tick < 4 * 4 * GEN_PPQN; ++tick) {
+        n = gen_tick_full(&t, NULL, &r, NULL, &s, tick, ev, 32);
+        for(i = 0; i < n; ++i) {
+          if( tick % GEN_PPQN == 0 && tick % (4 * GEN_PPQN) == 0 ) {
+            pulse_note = ev[i].note;       /* the pulse of the loop */
+            pulse_vel = ev[i].velocity;
+            ++pulses;
+          } else {
+            /* cycle lanes: the same value for the whole loop */
+            CHECK_EQ(ev[i].note, pulse_note);
+            CHECK_EQ(ev[i].velocity, pulse_vel);
+          }
+        }
+      }
+    }
+  }
+  CHECK_EQ(pulses, 8);
+
+  /* without lanes the repeats are unchanged */
+  gen_track_init(&t);
+  t.steps = 4; t.pulses = 1; t.division = GEN_DIV_1_4;
+  t.repeats = 2; t.rep_division = GEN_DIV_1_16;
+  gen_random_init(&r);
+  gen_state_reset(&s);
+  for(tick = 0; tick < 2 * GEN_PPQN; ++tick) {
+    n = gen_tick_full(&t, NULL, &r, NULL, &s, tick, ev, 32);
+    for(i = 0; i < n; ++i) {
+      CHECK_EQ(ev[i].note, 60);
+      CHECK_EQ(ev[i].velocity, 100);
+    }
+  }
+}
+
 int main(void)
 {
   test_defaults();
@@ -2223,6 +2341,8 @@ int main(void)
   test_kind_storage();
   test_cc();
   test_fx();
+  test_num_pitches_grow();
+  test_random_repeats();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
