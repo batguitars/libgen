@@ -57,7 +57,7 @@ static void test_defaults(void)
   CHECK_EQ(t.pulses, 0);
   CHECK_EQ(t.division, GEN_DIV_1_16);
   CHECK_EQ(t.velocity, 100);
-  CHECK_EQ(t.sustain, 50);
+  CHECK_EQ(t.sustain, 25);
   s = t;
   gen_track_sanitize(&s);
   CHECK(gen_track_equal(&s, &t));
@@ -243,7 +243,7 @@ static void test_playback(void)
       CHECK_EQ(n, 1);
       CHECK_EQ(ev[0].note, 60);
       CHECK_EQ(ev[0].velocity, 100);
-      CHECK_EQ(ev[0].length, 24);
+      CHECK_EQ(ev[0].length, 12); /* default sustain: half a 1/16 */
       CHECK_EQ(ev[0].offset, 0);
       if( n_on < 8 )
         on_ticks[n_on] = (int)tick;
@@ -767,7 +767,7 @@ static void test_repeater(void)
     CHECK_EQ(r[i].tick, 12u * (unsigned)i);
     CHECK_EQ(r[i].velocity, 100);
     CHECK_EQ(r[i].note, 60);
-    CHECK_EQ(r[i].length, 12); /* sustain 50 % of the repeat interval */
+    CHECK_EQ(r[i].length, 6); /* default sustain: half the repeat interval */
   }
   CHECK_EQ(gen_repeats_active(&st), 0);
 
@@ -776,7 +776,7 @@ static void test_repeater(void)
   gen_state_reset(&st);
   n = record(&t, &st, 0, 384, r, 256);
   CHECK_EQ(n, 1);
-  CHECK_EQ(r[0].length, 24);
+  CHECK_EQ(r[0].length, 12);
 
   /* velocity ramp: up to 127 and staying there, down to silence */
   t.repeats = 6;
