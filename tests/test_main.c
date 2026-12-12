@@ -2717,7 +2717,7 @@ static void test_fx_thru(void)
   gen_state_reset(&st);
   for(i = 0; i <= 10; ++i)
     CHECK_EQ(gen_tick(&t, &st, (uint32_t)i, ev, 32), 0); /* no pulses: silent */
-  note = gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 62, 90, 1, &vel, &w);
+  note = gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 62, 90, 1, &vel, NULL, &w);
   CHECK_EQ(note, 62);
   CHECK_EQ(vel, 90);
   n = record(&t, &st, 11, 100, r, 256);
@@ -2736,7 +2736,7 @@ static void test_fx_thru(void)
   gen_state_reset(&st);
   for(i = 0; i <= 10; ++i)
     gen_tick(&t, &st, (uint32_t)i, ev, 32);
-  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 62, 90, 1, &vel, &w);
+  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 62, 90, 1, &vel, NULL, &w);
   n = record(&t, &st, 11, 100, r, 256);
   CHECK_EQ(n, 3);
   for(i = 0; i < 3 && i < n; ++i) {
@@ -2751,11 +2751,11 @@ static void test_fx_thru(void)
   t.root = 0;
   t.transpose = 1;
   gen_state_reset(&st);
-  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 61, 100, 1, &vel, &w), 62);
+  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 61, 100, 1, &vel, NULL, &w), 62);
   /* out of range: nothing now, no repeats */
   t.transpose = GEN_TRANSPOSE_MAX;
   gen_state_reset(&st);
-  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 127, 100, 1, &vel, &w), -1);
+  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 127, 100, 1, &vel, NULL, &w), -1);
   CHECK_EQ(gen_repeats_active(&st), 0);
   t.scale = 0;
   t.transpose = 0;
@@ -2767,12 +2767,12 @@ static void test_fx_thru(void)
   gen_state_reset(&st);
   for(i = 0; i <= 10; ++i)
     gen_tick(&t, &st, (uint32_t)i, ev, 32);
-  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 60, 100, 1, &vel, &w);
-  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 64, 100, 0, &vel, &w);
+  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 60, 100, 1, &vel, NULL, &w);
+  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 64, 100, 0, &vel, NULL, &w);
   CHECK_EQ(gen_repeats_active(&st), 2);
   n = record(&t, &st, 11, 50, r, 256);
   CHECK(thru_count(r, n, 60) >= 4 && thru_count(r, n, 64) >= 4);
-  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 60, 67, 100, 1, &vel, &w);
+  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 60, 67, 100, 1, &vel, NULL, &w);
   CHECK_EQ(gen_repeats_active(&st), 1);
   n = record(&t, &st, 61, 50, r, 256);
   CHECK_EQ(thru_count(r, n, 60), 0);
@@ -2784,7 +2784,7 @@ static void test_fx_thru(void)
   t.flags |= GEN_FLAG_TAIL;
   gen_state_reset(&st);
   for(i = 0; i < GEN_MAX_TAILS + 1; ++i)
-    gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, (uint8_t)(60 + i), 100, 1, &vel, &w);
+    gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, (uint8_t)(60 + i), 100, 1, &vel, NULL, &w);
   CHECK_EQ(gen_repeats_active(&st), GEN_MAX_TAILS);
   n = record(&t, &st, 1, 40, r, 256);
   CHECK_EQ(thru_count(r, n, 60), 0);   /* the oldest went */
@@ -2795,13 +2795,13 @@ static void test_fx_thru(void)
   /* probability -100: the key and its repeats are silent */
   t.probability = -GEN_PROB_MAX;
   gen_state_reset(&st);
-  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 60, 100, 1, &vel, &w), -1);
+  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 60, 100, 1, &vel, NULL, &w), -1);
   n = record(&t, &st, 1, 60, r, 256);
   CHECK_EQ(n, 0);
   /* +100: every single note is silent, also the repeats */
   t.probability = GEN_PROB_MAX;
   gen_state_reset(&st);
-  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 60, 100, 1, &vel, &w), -1);
+  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 60, 100, 1, &vel, NULL, &w), -1);
   n = record(&t, &st, 1, 60, r, 256);
   CHECK_EQ(n, 0);
   t.probability = 0;
@@ -2810,7 +2810,7 @@ static void test_fx_thru(void)
   gen_cycles_init(&c);
   gen_state_reset(&st);
   gen_cycle_mute(&c, gen_cycle_current(&c, &st), 1);
-  CHECK_EQ(gen_fx_thru_key(&t, &c, NULL, NULL, &st, 0, 60, 100, 1, &vel, &w), -1);
+  CHECK_EQ(gen_fx_thru_key(&t, &c, NULL, NULL, &st, 0, 60, 100, 1, &vel, NULL, &w), -1);
   CHECK_EQ(gen_repeats_active(&st), 0);
 
   /* a normal pulse chain still plays the pitch menu */
@@ -2823,6 +2823,172 @@ static void test_fx_thru(void)
     n = record(&u, &st, 0, 30, r, 256);
     CHECK_EQ(n, 2);
     CHECK_EQ(r[1].note, 60);
+  }
+}
+
+/* random channel lane, version 1 -> 2 upgrade */
+static void test_random_channel(void)
+{
+  gen_track_t t;
+  gen_state_t st;
+  gen_random_t r;
+  gen_event_t ev[32];
+  int i, k, n, total = 0, differ = 0, max = 0, used[16] = {0}, distinct = 0;
+
+  CHECK_EQ(GEN_R_COUNT, 15);
+  CHECK_EQ(sizeof(gen_random_t), 306);
+  CHECK_EQ(GEN_RANDOM_SIZE_V1, 286);
+  CHECK(strcmp(gen_random_name(GEN_R_CHANNEL), "Chan.") == 0);
+  CHECK(!gen_random_is_cycle(GEN_R_CHANNEL));
+
+  /* upgrade: the old lanes stay, the new one starts off */
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_PITCH, 40);
+  gen_random_set_lock(&r, GEN_R_PITCH, 1);
+  r.version = 1;
+  memset(&r.lane[GEN_R_CHANNEL], 0x55, sizeof(gen_lane_t)); /* whatever was behind */
+  gen_random_sanitize(&r);
+  CHECK_EQ(r.version, GEN_RANDOM_VERSION);
+  CHECK_EQ(gen_random_amount(&r, GEN_R_PITCH), 40);
+  CHECK(gen_random_locked(&r, GEN_R_PITCH));
+  CHECK_EQ(gen_random_amount(&r, GEN_R_CHANNEL), 0);
+  CHECK(!gen_random_locked(&r, GEN_R_CHANNEL));
+  CHECK_EQ(r.lane[GEN_R_CHANNEL].target, GEN_R_CHANNEL);
+  CHECK_EQ(gen_random_upgrade(&r), 0); /* already version 2 */
+  r.version = 7;
+  gen_random_sanitize(&r);             /* unknown: init */
+  CHECK_EQ(gen_random_amount(&r, GEN_R_PITCH), 0);
+
+  /* off: channel 0 */
+  gen_track_init(&t);
+  t.pulses = 16;
+  t.num_pitches = 3;
+  t.pitches[0] = 60; t.pitches[1] = 64; t.pitches[2] = 67;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_VELOCITY, 10); /* another lane on */
+  gen_state_reset(&st);
+  for(i = 0; i < 384; ++i) {
+    n = gen_tick_full(&t, NULL, &r, NULL, &st, (uint32_t)i, ev, 32);
+    for(k = 0; k < n; ++k)
+      CHECK_EQ(ev[k].channel, 0);
+  }
+
+  /* +100: each note on its own, all 16 channels in use over time */
+  gen_random_set_amount(&r, GEN_R_CHANNEL, 100);
+  gen_state_reset(&st);
+  for(i = 0; i < 4 * 384; ++i) {
+    n = gen_tick_full(&t, NULL, &r, NULL, &st, (uint32_t)i, ev, 32);
+    for(k = 0; k < n; ++k) {
+      CHECK(ev[k].channel < 16);
+      used[ev[k].channel] = 1;
+      ++total;
+    }
+    if( n == 3 && !(ev[0].channel == ev[1].channel && ev[1].channel == ev[2].channel) )
+      ++differ;
+  }
+  for(k = 0; k < 16; ++k)
+    distinct += used[k];
+  CHECK(total == 4 * 16 * 3);
+  CHECK(distinct >= 12);
+  CHECK(differ > 32);
+
+  /* -100: all notes of a pulse together */
+  gen_random_set_amount(&r, GEN_R_CHANNEL, -100);
+  gen_state_reset(&st);
+  memset(used, 0, sizeof(used));
+  for(i = 0; i < 4 * 384; ++i) {
+    n = gen_tick_full(&t, NULL, &r, NULL, &st, (uint32_t)i, ev, 32);
+    if( n == 3 ) {
+      CHECK(ev[0].channel == ev[1].channel && ev[1].channel == ev[2].channel);
+      used[ev[0].channel] = 1;
+    }
+  }
+  distinct = 0;
+  for(k = 0; k < 16; ++k)
+    distinct += used[k];
+  CHECK(distinct >= 8);
+
+  /* +25: 4 channels (offsets 0..3) */
+  gen_random_set_amount(&r, GEN_R_CHANNEL, 25);
+  gen_state_reset(&st);
+  for(i = 0; i < 4 * 384; ++i) {
+    n = gen_tick_full(&t, NULL, &r, NULL, &st, (uint32_t)i, ev, 32);
+    for(k = 0; k < n; ++k)
+      if( ev[k].channel > max )
+        max = ev[k].channel;
+  }
+  CHECK_EQ(max, 3);
+
+  /* repeats keep the channel of their pulse (choke and tail) */
+  for(int tail = 0; tail < 2; ++tail) {
+    int pulse_ch = -1, bad = 0, chans = 0, seen[16] = {0};
+    t.pulses = 4;
+    t.num_pitches = 1;
+    t.repeats = 3;      /* 1/32 apart, within the 1/4 between pulses */
+    t.flags = tail ? GEN_FLAG_TAIL : 0;
+    gen_random_set_amount(&r, GEN_R_CHANNEL, -100);
+    gen_state_reset(&st);
+    for(i = 0; i < 8 * 384; ++i) {
+      n = gen_tick_full(&t, NULL, &r, NULL, &st, (uint32_t)i, ev, 32);
+      for(k = 0; k < n; ++k) {
+        uint32_t when = (uint32_t)i + ev[k].offset;
+        if( when % 96 == 0 ) {
+          pulse_ch = ev[k].channel; /* a pulse (every 1/4) */
+          seen[pulse_ch] = 1;
+        } else if( (int)ev[k].channel != pulse_ch ) {
+          ++bad;
+        }
+      }
+    }
+    for(k = 0; k < 16; ++k)
+      chans += seen[k];
+    CHECK_EQ(bad, 0);
+    CHECK(chans >= 4);
+  }
+  t.repeats = 0;
+  t.flags = 0;
+
+  /* FX pass-through: the key and its repeats on the same channel */
+  {
+    gen_work_t w;
+    uint8_t vel;
+    int note, ch = -1, bad = 0, reps = 0;
+    gen_track_init(&t);
+    t.kind = GEN_KIND_FX;
+    t.repeats = 3;
+    gen_random_set_amount(&r, GEN_R_CHANNEL, -100);
+    gen_state_reset(&st);
+    gen_tick_full(&t, NULL, &r, NULL, &st, 0, ev, 32);
+    {
+      uint8_t key_ch = 0xff;
+      int keys_seen[16] = {0}, kc = 0;
+      note = gen_fx_thru_key(&t, NULL, &r, NULL, &st, 0, 62, 100, 1, &vel, &key_ch, &w);
+      CHECK_EQ(note, 62);
+      CHECK(key_ch < 16);
+      ch = key_ch; /* the repeats follow the key's channel */
+      /* other keys (other pulse numbers) land on other channels */
+      for(i = 0; i < 32; ++i) {
+        gen_state_t s2 = st;
+        uint8_t c2 = 0;
+        gen_fx_thru_key(&t, NULL, &r, NULL, &s2, 0, 62, 100, 1, &vel, &c2, &w);
+        st.pulses++;
+        if( !keys_seen[c2] ) { keys_seen[c2] = 1; ++kc; }
+      }
+      CHECK(kc == 1); /* -100: one channel per lane step, the same tick */
+      st.pulses -= 32;
+    }
+    for(i = 1; i < 100; ++i) {
+      n = gen_tick_full(&t, NULL, &r, NULL, &st, (uint32_t)i, ev, 32);
+      for(k = 0; k < n; ++k) {
+        if( ch < 0 )
+          ch = ev[k].channel;
+        else if( ev[k].channel != ch )
+          ++bad;
+        ++reps;
+      }
+    }
+    CHECK_EQ(reps, 3);
+    CHECK_EQ(bad, 0);
   }
 }
 
@@ -2857,6 +3023,7 @@ int main(void)
   test_lane_lock();
   test_cc_locks();
   test_fx_thru();
+  test_random_channel();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

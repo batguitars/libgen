@@ -38,20 +38,27 @@ plan.
   gen_tick_cycles(). gen_cycles_t has only bytes and is stored as it is
   (own version byte). Manual pulses and the user scale are not part of
   cycles.
-- G8 random lanes: 14 targets, each with a 16-step lane (values 0..255
+- G8 random lanes: 15 targets, each with a 16-step lane (values 0..255
   from a seed), amount -100..100 (the sign selects the behaviour, e.g.
   mono/poly for note targets), phase, slew; evolution (chance of new
   values while playing) and rate per track. Cycle lanes (steps, pulses,
   cycles skip/repeat, division, velocity, pitch, scale) move per loop,
   rate lanes (sustain, repeats, time, voicing/style, range, accent,
-  timing) per rate division. The note targets (velocity, pitch, sustain,
+  timing, channel) per rate division. The note targets (velocity, pitch, sustain,
   range, accent, timing) change the repeats of a pulse as well.
   gen_tick_full(); gen_random_t has only bytes.
   Timing only moves notes later (no extra lookahead). Lane lock
   (GEN_LANE_LOCK in gen_lane_t.target, gen_random_set_lock()): the lane
   keeps its values, no evolution and no new values from
-  gen_random_reseed(); the other lanes evolve as without the lock. Not
-  yet: channel. Probability reload is a host action (a new prob_phase).
+  gen_random_reseed(); the other lanes evolve as without the lock.
+  Channel lane (GEN_R_CHANNEL, version 2 of gen_random_t): sets
+  gen_event_t.channel, an offset 0..15 the host adds to the track's MIDI
+  channel; |amount| sets the number of channels (100 = 16), + per note,
+  - per pulse, no slew. Repeats keep their pulse's channel,
+  gen_fx_thru_key() returns the key's in *out_channel. Version 1 blocks
+  (GEN_RANDOM_SIZE_V1 bytes, 14 lanes) are upgraded by
+  gen_random_sanitize() / gen_random_upgrade(): the new lane starts off.
+  Probability reload is a host action (a new prob_phase).
 - G7 per-step locks and retrigger: up to 64 locked values shared by all
   steps (velocity, sustain, scale, root, transpose, style, flags,
   voicing, repeats, repeat time, ramp, pace, range, accent, probability
