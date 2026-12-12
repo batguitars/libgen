@@ -1733,7 +1733,35 @@ static void test_random(void)
   gen_state_reset(&st);
   n = record_full(&t, NULL, &r, &st, 384, a, 512);
   CHECK_EQ(n, 1);
-  CHECK_EQ(a[0].note, 64);  /* 60 is in A minor; +2 steps: D, E */
+  CHECK_EQ(a[0].note, 63);  /* C minor (parallel key); +2 steps: D, Eb */
+
+  /* minor -> parallel major: C minor, +2 steps from C: D, E (minor: Eb) */
+  t.scale = GEN_SCALE_MINOR;
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 384, a, 512);
+  CHECK_EQ(n, 1);
+  CHECK_EQ(a[0].note, 64);
+  /* the change is audible: chords with the lane differ from without */
+  {
+    gen_random_t r_off = r;
+    rrec_t off_rec[512];
+    int nb, differ = 0;
+    t.scale = GEN_SCALE_MAJOR;
+    t.pulses = 16;
+    t.num_pitches = 3;
+    t.pitches[0] = 60; t.pitches[1] = 64; t.pitches[2] = 69;
+    gen_random_set_amount(&r_off, GEN_R_SCALE, 0);
+    gen_state_reset(&st);
+    n = record_full(&t, NULL, &r, &st, 384, a, 512);
+    gen_state_reset(&st);
+    nb = record_full(&t, NULL, &r_off, &st, 384, off_rec, 512);
+    CHECK_EQ(n, nb);
+    for(i = 0; i < n && i < nb; ++i)
+      differ += a[i].note != off_rec[i].note;
+    CHECK(differ > 0);
+    t.pulses = 1;
+    t.num_pitches = 1;
+  }
 
   /* repeats (+): more repeats; voicing (+) */
   gen_track_init(&t);
@@ -2992,6 +3020,236 @@ static void test_random_channel(void)
   }
 }
 
+/* branches found untested in the review (gcov) */
+static void test_review_gaps(void)
+{
+  gen_track_t t;
+  gen_state_t st;
+  gen_random_t r;
+  gen_locks_t l;
+  rrec_t a[512];
+  gen_event_t ev[32];
+  int n, i;
+
+  /* steps (+), lane 255: 16 -> 32 steps, 16 pulses spread over 32 */
+  gen_track_init(&t);
+  t.pulses = 16;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_STEPS, 100);
+  memset(r.lane[GEN_R_STEPS].value, 255, GEN_LANE_STEPS);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 2 * 384, a, 512);
+  CHECK_EQ(n, 16);
+  for(i = 0; i < n; ++i)
+    CHECK_EQ(a[i].tick, (uint32_t)i * 48);
+
+  /* pulses (+), lane 255: 4 -> 16 pulses */
+  gen_track_init(&t);
+  t.pulses = 4;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_PULSES, 100);
+  memset(r.lane[GEN_R_PULSES].value, 255, GEN_LANE_STEPS);
+  gen_state_reset(&st);
+  CHECK_EQ(record_full(&t, NULL, &r, &st, 384, a, 512), 16);
+
+  /* voicing (+), lane 255: +7 inversion steps; C E G -> E6 G6 C7 */
+  gen_track_init(&t);
+  t.pulses = 1;
+  t.num_pitches = 3;
+  t.pitches[0] = 60; t.pitches[1] = 64; t.pitches[2] = 67;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_VOICING, 100);
+  memset(r.lane[GEN_R_VOICING].value, 255, GEN_LANE_STEPS);
+  gen_state_reset(&st);
+  n = record_full(&t, NULL, &r, &st, 384, a, 512);
+  CHECK_EQ(n, 3);
+  CHECK(n == 3 && a[0].note == 88 && a[1].note == 91 && a[2].note == 96);
+
+  /* repeats of a locked step with random lanes on: the chain plays with
+   * the step's locks (repeats 3 only by the lock) */
+  gen_track_init(&t);
+  t.pulses = 1;
+  gen_locks_init(&l);
+  CHECK_EQ(gen_lock_set(&l, 0, GEN_P_REPEATS, 3), 0);
+  CHECK_EQ(gen_lock_set(&l, 0, GEN_P_TRANSPOSE, 2), 0);
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_VELOCITY, -1); /* on, nearly no change */
+  gen_state_reset(&st);
+  n = 0;
+  for(uint32_t tick = 0; tick < 384; ++tick) {
+    int k = gen_tick_full(&t, NULL, &r, &l, &st, tick, ev, 32);
+    for(i = 0; i < k; ++i) {
+      CHECK_EQ(ev[i].note, 62);
+      ++n;
+    }
+  }
+  CHECK_EQ(n, 1 + 3);
+
+  /* FX pass-through with a step lock (transpose +2 on step 1) */
+  {
+    gen_work_t w;
+    uint8_t vel = 0, ch = 0xff;
+    gen_track_init(&t);
+    t.kind = GEN_KIND_FX;
+    gen_locks_init(&l);
+    gen_lock_set(&l, 0, GEN_P_TRANSPOSE, 2);
+    gen_state_reset(&st);
+    gen_tick_full(&t, NULL, NULL, &l, &st, 0, ev, 32);
+    CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, &l, &st, 0, 60, 90, 1, &vel, &ch, &w), 62);
+    CHECK_EQ(vel, 90);
+    CHECK_EQ(ch, 0);
+  }
+
+  /* channel lane (+) on repeats in tail mode: each note keeps its channel */
+  gen_track_init(&t);
+  t.pulses = 2;
+  t.num_pitches = 3;
+  t.pitches[0] = 60; t.pitches[1] = 64; t.pitches[2] = 67;
+  t.repeats = 3;
+  t.flags = GEN_FLAG_TAIL;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_CHANNEL, 100);
+  gen_state_reset(&st);
+  {
+    int chan_of[128], bad = 0, spread = 0;
+    for(i = 0; i < 128; ++i)
+      chan_of[i] = -1;
+    for(uint32_t tick = 0; tick < 4 * 384; ++tick) {
+      int k = gen_tick_full(&t, NULL, &r, NULL, &st, tick, ev, 32);
+      for(i = 0; i < k; ++i) {
+        uint32_t when = tick + ev[i].offset;
+        if( when % 192 == 0 ) {          /* a pulse */
+          chan_of[ev[i].note] = ev[i].channel;
+          spread |= 1 << ev[i].channel;
+        } else if( chan_of[ev[i].note] != ev[i].channel ) {
+          ++bad;
+        }
+      }
+    }
+    CHECK_EQ(bad, 0);
+    CHECK(spread != 1);
+  }
+}
+
+/* mutation test survivors (review): channel slew, thru accent, evolution
+ * start */
+static void test_review_mutants(void)
+{
+  gen_track_t t;
+  gen_state_t st;
+  gen_random_t r;
+  gen_event_t ev[32];
+  int i, k, n, ok;
+
+  /* the channel lane doesn't glide: with slew 100 every channel is the
+   * lane value of its lane step (- : v * 16 / 256) */
+  gen_track_init(&t);
+  t.pulses = 16;
+  gen_random_init(&r);
+  gen_random_set_amount(&r, GEN_R_CHANNEL, -100);
+  r.lane[GEN_R_CHANNEL].slew = 100;
+  gen_state_reset(&st);
+  ok = 1;
+  n = 0;
+  for(uint32_t tick = 0; tick < 384; ++tick) {
+    k = gen_tick_full(&t, NULL, &r, NULL, &st, tick, ev, 32);
+    for(i = 0; i < k; ++i, ++n)
+      ok &= ev[i].channel == r.lane[GEN_R_CHANNEL].value[(tick / 24) % 16] * 16 / 256;
+  }
+  CHECK_EQ(n, 16);
+  CHECK(ok);
+
+  /* FX pass-through: the accent moves the key's velocity like the
+   * track's (Beat groove, step 1 = shape 256: +accent) */
+  {
+    gen_work_t w;
+    uint8_t vel = 0;
+    gen_track_init(&t);
+    t.kind = GEN_KIND_FX;
+    t.accent = 50;
+    gen_state_reset(&st);
+    gen_tick_full(&t, NULL, NULL, NULL, &st, 0, ev, 32);
+    CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 60, 80, 1, &vel, NULL, &w), 60);
+    CHECK_EQ(vel, 80 + (gen_accent_velocity(&t, 0, 0) - t.velocity));
+    CHECK(vel > 80);
+  }
+
+  /* evolution 100 %: a lane step gets a new value only after it was left;
+   * the first visit plays the stored value */
+  gen_track_init(&t);
+  t.pulses = 16;
+  gen_random_init(&r);
+  r.evolution = 100;
+  gen_random_set_amount(&r, GEN_R_CHANNEL, -100);
+  {
+    gen_random_t before = r;
+    gen_state_reset(&st);
+    ok = 1;
+    for(uint32_t tick = 0; tick < 384; ++tick) {
+      k = gen_tick_full(&t, NULL, &r, NULL, &st, tick, ev, 32);
+      for(i = 0; i < k; ++i)
+        ok &= ev[i].channel == before.lane[GEN_R_CHANNEL].value[(tick / 24) % 16] * 16 / 256;
+    }
+    CHECK(ok);
+    CHECK(memcmp(before.lane[GEN_R_CHANNEL].value, r.lane[GEN_R_CHANNEL].value, GEN_LANE_STEPS) != 0);
+  }
+}
+
+/* the lookahead at the start (negative delay) with a busy track: with 32
+ * events per call nothing is lost (was: up to ~500 events in the first
+ * call, the host's buffer took 32) */
+static void test_lookahead_burst(void)
+{
+  gen_track_t t;
+  gen_state_t a, b;
+  gen_event_t ev[512];
+  static uint32_t when_a[16384], when_b[16384];
+  uint32_t max_late = 0;
+  int na = 0, nb = 0, i, k, n, late = 0, early = 0, over = 0;
+
+  gen_track_init(&t);
+  t.steps = 50;
+  t.pulses = 45;
+  t.division = GEN_DIV_1_32;
+  t.num_pitches = 8;
+  for(i = 0; i < 8; ++i)
+    t.pitches[i] = (uint8_t)(40 + i * 5);
+  t.repeats = 32;
+  t.rep_division = GEN_DIV_1_48;
+  t.flags = GEN_FLAG_TAIL;
+  t.pace = -39;
+  t.delay = -GEN_DELAY_MAX;
+  t.timing = -GEN_TIMING_MAX;
+  CHECK(gen_lookahead(&t) > 48);
+  gen_state_reset(&a);
+  gen_state_reset(&b);
+  for(uint32_t tick = 0; tick < 2 * 384; ++tick) {
+    n = gen_tick(&t, &a, tick, ev, 512);
+    for(k = 0; k < n && na < 16384; ++k)
+      when_a[na++] = tick + ev[k].offset;
+    n = gen_tick(&t, &b, tick, ev, GEN_TICK_MAX_EVENTS);
+    over += n > GEN_TICK_MAX_EVENTS;
+    for(k = 0; k < n && nb < 16384; ++k)
+      when_b[nb++] = tick + ev[k].offset;
+  }
+  CHECK(na > 1000 && na < 16384);
+  CHECK_EQ(over, 0);
+  /* the same notes; the late ones only in the first beat */
+  CHECK_EQ(nb, na);
+  for(i = 0; i < na && i < nb; ++i) {
+    if( when_b[i] > when_a[i] ) {
+      ++late;
+      CHECK(when_a[i] < GEN_PPQN);
+      if( when_b[i] - when_a[i] > max_late )
+        max_late = when_b[i] - when_a[i];
+    }
+    early += when_b[i] < when_a[i];
+  }
+  CHECK_EQ(early, 0);
+  printf("lookahead burst: %d notes, %d of them late with 32 per call (at most %u ticks)\n",
+         na, late, (unsigned)max_late);
+}
+
 int main(void)
 {
   test_defaults();
@@ -3024,6 +3282,9 @@ int main(void)
   test_cc_locks();
   test_fx_thru();
   test_random_channel();
+  test_review_gaps();
+  test_review_mutants();
+  test_lookahead_burst();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

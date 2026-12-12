@@ -68,6 +68,12 @@ plan.
   the locks of their origin step. Retrigger steps restart the style, the
   phrase, the groove and the rate lanes (gen_rel_tick()). gen_tick_full()
   takes the locks; gen_locks_t has only bytes.
+- Event buffer: one generator tick makes at most GEN_TICK_MAX_EVENTS (32)
+  events. gen_tick*() stop before a lookahead tick (ahead of the current
+  tick, e.g. the whole lookahead on the first call) whose events may not
+  fit into max_events and go on with the next call, so a host buffer of
+  GEN_TICK_MAX_EVENTS loses nothing (notes of a very busy lookahead may
+  come a little late instead). Ticks due now or missed play at once.
 - gen_tick_work(): gen_tick_full() with caller scratch memory
   (gen_work_t, ~250 bytes) for hosts with small task stacks; 152 bytes of
   stack on Cortex-M4 instead of 280.
