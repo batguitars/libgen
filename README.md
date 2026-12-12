@@ -72,7 +72,13 @@ plan.
   knob. gen_cc_t has only bytes.
   FX tracks: gen_fx_menu() makes the pitch menu from held notes (sorted,
   unique, max. 8); gen_fx_note() is a small note stack with hold for
-  hosts without one. Not: pass-through without pulses.
+  hosts without one. Pass-through (gen_fx_thru(): kind FX, Pulses 0, no
+  manual pulses): gen_fx_thru_key() returns the note a key plays now
+  (scale/root/transpose, accent, probability, cycle mute, step locks,
+  note random lanes) and starts a repeat chain of that note, played by
+  gen_tick*() (gen_repeat_t.note; GEN_REPEAT_MENU for pulse chains).
+  Choke stops the chains on a new chord, tail keeps up to 4. The host
+  sends the key's note off on release.
 - Length and random start (storage version 8): gen_track_t.length (Off,
   1/16-1/2 bar, 1-64 bars, gen_length_ticks()/gen_length_name()) restarts
   the track after that time, also in the middle of its steps; each restart

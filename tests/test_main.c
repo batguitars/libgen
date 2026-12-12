@@ -2679,6 +2679,153 @@ static void test_cc_locks(void)
   }
 }
 
+/* FX pass-through: Pulses 0 on an FX track */
+static int thru_count(const rec_t *r, int n, uint8_t note)
+{
+  int i, k = 0;
+  for(i = 0; i < n; ++i)
+    k += r[i].note == note;
+  return k;
+}
+
+static void test_fx_thru(void)
+{
+  gen_track_t t;
+  gen_state_t st;
+  gen_cycles_t c;
+  gen_work_t w;
+  gen_event_t ev[32];
+  rec_t r[256];
+  uint8_t vel = 0;
+  int n, i, note;
+
+  gen_track_init(&t);
+  CHECK(!gen_fx_thru(&t));          /* a note track */
+  t.kind = GEN_KIND_FX;
+  CHECK(gen_fx_thru(&t));           /* Pulses 0 */
+  t.pulses = 4;
+  CHECK(!gen_fx_thru(&t));
+  t.pulses = 0;
+  gen_toggle_step(&t, 3);           /* a pulse added by hand */
+  CHECK(!gen_fx_thru(&t));
+  gen_clear_manual(&t);
+  CHECK(gen_fx_thru(&t));
+
+  /* a key: plays now, unchanged (chromatic, no transpose, no accent);
+   * 3 repeats at 1/32 (12 ticks) from the key's tick, gate 6 (sustain 25) */
+  t.repeats = 3;
+  gen_state_reset(&st);
+  for(i = 0; i <= 10; ++i)
+    CHECK_EQ(gen_tick(&t, &st, (uint32_t)i, ev, 32), 0); /* no pulses: silent */
+  note = gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 62, 90, 1, &vel, &w);
+  CHECK_EQ(note, 62);
+  CHECK_EQ(vel, 90);
+  n = record(&t, &st, 11, 100, r, 256);
+  CHECK_EQ(n, 3);
+  for(i = 0; i < 3 && i < n; ++i) {
+    CHECK_EQ(r[i].tick, 10u + 12u * (unsigned)(i + 1));
+    CHECK_EQ(r[i].note, 62);
+    CHECK_EQ(r[i].velocity, 90);
+    CHECK_EQ(r[i].length, 6);
+  }
+  CHECK_EQ(gen_repeats_active(&st), 0);
+
+  /* ramp and delay apply to the repeats */
+  t.ramp = -20;
+  t.delay = 5;
+  gen_state_reset(&st);
+  for(i = 0; i <= 10; ++i)
+    gen_tick(&t, &st, (uint32_t)i, ev, 32);
+  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 62, 90, 1, &vel, &w);
+  n = record(&t, &st, 11, 100, r, 256);
+  CHECK_EQ(n, 3);
+  for(i = 0; i < 3 && i < n; ++i) {
+    CHECK_EQ(r[i].tick, 15u + 12u * (unsigned)(i + 1));
+    CHECK_EQ(r[i].velocity, 90 - 20 * (i + 1));
+  }
+  t.ramp = 0;
+  t.delay = 0;
+
+  /* scale and transpose: C# quantized to C, one scale step up: D */
+  t.scale = GEN_SCALE_MAJOR;
+  t.root = 0;
+  t.transpose = 1;
+  gen_state_reset(&st);
+  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 61, 100, 1, &vel, &w), 62);
+  /* out of range: nothing now, no repeats */
+  t.transpose = GEN_TRANSPOSE_MAX;
+  gen_state_reset(&st);
+  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 127, 100, 1, &vel, &w), -1);
+  CHECK_EQ(gen_repeats_active(&st), 0);
+  t.scale = 0;
+  t.transpose = 0;
+  CHECK_EQ(gen_scale_shift(&t, 61, 0), 61); /* chromatic again */
+
+  /* choke: a key added to a held chord keeps the other repeats, a new
+   * chord stops them */
+  t.repeats = GEN_REPEATS_INF;
+  gen_state_reset(&st);
+  for(i = 0; i <= 10; ++i)
+    gen_tick(&t, &st, (uint32_t)i, ev, 32);
+  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 60, 100, 1, &vel, &w);
+  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 10, 64, 100, 0, &vel, &w);
+  CHECK_EQ(gen_repeats_active(&st), 2);
+  n = record(&t, &st, 11, 50, r, 256);
+  CHECK(thru_count(r, n, 60) >= 4 && thru_count(r, n, 64) >= 4);
+  gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 60, 67, 100, 1, &vel, &w);
+  CHECK_EQ(gen_repeats_active(&st), 1);
+  n = record(&t, &st, 61, 50, r, 256);
+  CHECK_EQ(thru_count(r, n, 60), 0);
+  CHECK_EQ(thru_count(r, n, 64), 0);
+  CHECK(thru_count(r, n, 67) >= 4);
+
+  /* tail: a new chord keeps them; up to GEN_MAX_TAILS keys, then the
+   * oldest is replaced */
+  t.flags |= GEN_FLAG_TAIL;
+  gen_state_reset(&st);
+  for(i = 0; i < GEN_MAX_TAILS + 1; ++i)
+    gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, (uint8_t)(60 + i), 100, 1, &vel, &w);
+  CHECK_EQ(gen_repeats_active(&st), GEN_MAX_TAILS);
+  n = record(&t, &st, 1, 40, r, 256);
+  CHECK_EQ(thru_count(r, n, 60), 0);   /* the oldest went */
+  CHECK(thru_count(r, n, (uint8_t)(60 + GEN_MAX_TAILS)) >= 3);
+  t.flags &= (uint8_t)~GEN_FLAG_TAIL;
+  t.repeats = 3;
+
+  /* probability -100: the key and its repeats are silent */
+  t.probability = -GEN_PROB_MAX;
+  gen_state_reset(&st);
+  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 60, 100, 1, &vel, &w), -1);
+  n = record(&t, &st, 1, 60, r, 256);
+  CHECK_EQ(n, 0);
+  /* +100: every single note is silent, also the repeats */
+  t.probability = GEN_PROB_MAX;
+  gen_state_reset(&st);
+  CHECK_EQ(gen_fx_thru_key(&t, NULL, NULL, NULL, &st, 0, 60, 100, 1, &vel, &w), -1);
+  n = record(&t, &st, 1, 60, r, 256);
+  CHECK_EQ(n, 0);
+  t.probability = 0;
+
+  /* a muted cycle: nothing */
+  gen_cycles_init(&c);
+  gen_state_reset(&st);
+  gen_cycle_mute(&c, gen_cycle_current(&c, &st), 1);
+  CHECK_EQ(gen_fx_thru_key(&t, &c, NULL, NULL, &st, 0, 60, 100, 1, &vel, &w), -1);
+  CHECK_EQ(gen_repeats_active(&st), 0);
+
+  /* a normal pulse chain still plays the pitch menu */
+  {
+    gen_track_t u;
+    gen_track_init(&u);
+    u.pulses = 1;
+    u.repeats = 1;
+    gen_state_reset(&st);
+    n = record(&u, &st, 0, 30, r, 256);
+    CHECK_EQ(n, 2);
+    CHECK_EQ(r[1].note, 60);
+  }
+}
+
 int main(void)
 {
   test_defaults();
@@ -2709,6 +2856,7 @@ int main(void)
   test_jump();
   test_lane_lock();
   test_cc_locks();
+  test_fx_thru();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
